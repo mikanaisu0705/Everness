@@ -33,6 +33,9 @@ service cloud.firestore {
 
       match /comments/{cid} {
         allow read: if true;
+        // 投稿主のみ「確認済み」フラグを切り替え可能
+        allow update: if signedIn() && !isBanned() && postOwner(id) == request.auth.uid
+                      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['checkedByOwner']);
         allow create: if signedIn() && !isBanned() && request.resource.data.uid == request.auth.uid
                       && request.resource.data.text is string && request.resource.data.text.size() > 0
                       && request.resource.data.text.size() <= 300 && okText(request.resource.data.text);

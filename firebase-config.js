@@ -38,3 +38,10 @@ export const SITE_NOTICE = { id: "notice-2026-11-29", text: "NTE 募集掲示板
 export const ALLOWED_URL_HOSTS = ["discord.gg", "discord.com", "x.com", "twitter.com", "ofuse.me"];
 // 短縮URL・外部勧誘リンクなどのパターン
 export const BAD_URL_PATTERNS = [/bit\.ly/i, /tinyurl\.com/i, /\bt\.co\//i, /goo\.gl/i, /is\.gd/i, /ow\.ly/i, /cutt\.ly/i, /lin\.ee/i, /\bt\.me\//i, /line\.me\/ti/i, /line\.me\/r\/ti/i, /openchat/i];
+
+// コメントのワンタップ定型文
+export const QUICK_COMMENTS = ["フレンド申請送りました！", "まだ枠空いてますか？", "初心者ですがよろしくお願いします！", "時間帯合いそうなのでぜひ！"];
+// 活動ステータス（未設定は空）
+export const ACTIVITY_STATUSES = ["今すぐ遊べます", "今日はまったり中", "周回・攻略中", "VC歓迎"];
+// 募集期限の選択肢（value: "0"=期限なし / "today"=今日中 / 数字=日数）
+export const EXPIRE_OPTIONS = [["0", "期限なし"], ["today", "今日中"], ["3", "3日間"], ["7", "1週間"]];

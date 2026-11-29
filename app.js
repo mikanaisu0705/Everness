@@ -1,4 +1,4 @@
-import { auth, db, ADMIN_UIDS, NG_WORDS, TAGS, TIMES, SERVERS, REPORT_REASONS, PAGE_SIZE, FETCH_LIMIT, POST_COOLDOWN_MS, JOIN_TYPES, POLICIES, BUMP_INTERVAL_MS, STALE_DAYS, SITE_NOTICE, ALLOWED_URL_HOSTS, BAD_URL_PATTERNS } from "./firebase-config.js";
+import { auth, db, ADMIN_UIDS, NG_WORDS, TAGS, TIMES, SERVERS, REPORT_REASONS, PAGE_SIZE, FETCH_LIMIT, POST_COOLDOWN_MS, JOIN_TYPES, POLICIES, BUMP_INTERVAL_MS, STALE_DAYS, QUICK_COMMENTS, ACTIVITY_STATUSES, EXPIRE_OPTIONS, SITE_NOTICE, ALLOWED_URL_HOSTS, BAD_URL_PATTERNS } from "./firebase-config.js";
 import { onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, reauthenticateWithCredential, EmailAuthProvider, deleteUser }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { collection, addDoc, updateDoc, deleteDoc, doc, getDoc, getDocs, setDoc, query, where, orderBy, limit, onSnapshot, serverTimestamp, arrayUnion, arrayRemove, increment }
@@ -19,6 +19,7 @@ const siteUrl = () => location.origin + location.pathname;
 let user = null, profile = {}, posts = [], notes = [], reports = [], lists = { following: [], blocked: [], bookmarks: [] };
 let type = "all", page = 1, signup = false, loaded = false, editingId = null, reportingId = null, lastPost = null, detail = null;
 let q = "", fTime = "", fServer = "", fSort = "new", fOpen = true;
+let pendingPost = "";
 let unsubNotes, unsubReports, unsubLists, unsubC, unsubR;
 const fTags = new Set(), tTags = new Set();
 let banned = false, reported = new Set();
@@ -47,7 +48,7 @@ const myName = () => profile.name || "ユーザー";
 // ---------- 初期UI ----------
 $("#fTime").innerHTML = opts(TIMES, "活動時間帯: すべて");
 $("#fServer").innerHTML = opts(SERVERS, "サーバー: すべて");
-$("#tTime").innerHTML = opts(TIMES); $("#tServer").innerHTML = opts(SERVERS); $("#pServer").innerHTML = opts(SERVERS, "未設定");
+$("#tTime").innerHTML = opts(TIMES); $("#pStatus").innerHTML = opts(ACTIVITY_STATUSES, "未設定"); $("#hdrStatus").innerHTML = opts(ACTIVITY_STATUSES, "ステータス: 未設定"); $("#tServer").innerHTML = opts(SERVERS); $("#pServer").innerHTML = opts(SERVERS, "未設定");
 $("#tJoin").innerHTML = opts(JOIN_TYPES); $("#tPolicy").innerHTML = opts(POLICIES); $("#rReason").innerHTML = opts(REPORT_REASONS);
 chips($("#fTags"), fTags, changed); chips($("#tTags"), tTags);
 document.querySelectorAll("[data-close]").forEach(b => b.onclick = () => b.closest("dialog").close());
@@ -60,6 +61,7 @@ function readURL() {
   fTags.clear(); (p.get("tag") || "").split(",").filter(Boolean).forEach(t => TAGS.includes("#" + t) && fTags.add("#" + t));
   fServer = SERVERS.includes(p.get("server")) ? p.get("server") : ""; fTime = TIMES.includes(p.get("time")) ? p.get("time") : "";
   q = p.get("q") || ""; fSort = ["new", "old", "upd"].includes(p.get("sort")) ? p.get("sort") : "new"; fOpen = p.get("open") !== "0";
+  pendingPost = /^[A-Za-z0-9]{10,40}$/.test(p.get("post") || "") ? p.get("post") : "";
 }
 function writeURL() {
   const p = new URLSearchParams();
@@ -120,30 +122,61 @@ onAuthStateChanged(auth, async u => {
       s => { notes = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => ms(b.createdAt) - ms(a.createdAt)); drawBell(); }, () => {});
     if (isAdmin()) unsubReports = onSnapshot(query(collection(db, "reports"), orderBy("createdAt", "desc"), limit(50)), s => { reports = s.docs.map(d => ({ id: d.id, ...d.data() })); drawAdmin(); }, () => {});
   }
-  ["#btnLogout", "#btnNew", "#btnProfile", "#btnBell", "#btnSettings", "#tabMine", "#tabFollow", "#tabBm"].forEach(s => $(s).hidden = !u);
+  ["#btnLogout", "#btnNew", "#btnProfile", "#btnBell", "#btnSettings", "#tabMine", "#tabFollow", "#tabBm", "#hdrStatus"].forEach(s => $(s).hidden = !u);
   $("#btnLogin").hidden = !!u; $("#btnAdmin").hidden = !isAdmin(); $("#banBar").hidden = !banned;
   if (!u && ["mine", "follow", "bookmark"].includes(type)) { type = "all"; applyUI(); writeURL(); }
-  $("#userLabel").textContent = u ? (profile.name || u.email) : "";
+  $("#userLabel").textContent = u ? (profile.name || u.email) : ""; $("#hdrStatus").value = profile.status || "";
   drawBell(); render();
 });
 
 // ---------- プロフィール・フォロー・ブロック・ブックマーク ----------
+const pTimes = new Set(), pTagSet = new Set();
+mkChips($("#pTimes"), TIMES, pTimes); mkChips($("#pTags"), TAGS, pTagSet);
+function mkChips(box, items, set) {
+  box.innerHTML = items.map(t => `<span class="chip" role="button" tabindex="0" data-t="${t}">${t}</span>`).join("");
+  const toggle = el => { const t = el.dataset.t; set.has(t) ? set.delete(t) : set.add(t); el.classList.toggle("on", set.has(t)); };
+  box.addEventListener("click", e => e.target.dataset.t && toggle(e.target));
+  box.addEventListener("keydown", e => { if ((e.key === "Enter" || e.key === " ") && e.target.dataset.t) { e.preventDefault(); toggle(e.target); } });
+}
+const avatarHTML = name => `<div class="pf-avatar" aria-hidden="true">${esc(([...(name || "?")][0] || "?").toUpperCase())}</div>`;
+function drawMyHead() {
+  const mine = posts.filter(p => p.ownerId === user.uid);
+  $("#pfHead").innerHTML = `<div class="pf-banner"></div><div class="pf-top">${avatarHTML(profile.name)}</div>
+    <h2 class="pf-name">${esc(profile.name || "名前未設定")}</h2>${profile.status ? `<span class="st-badge">● ${esc(profile.status)}</span>` : ""}
+    <div class="pf-counts"><span><b>${lists.following.length}</b> フォロー中</span><span><b>${mine.length}</b> 募集</span></div>`;
+}
 $("#btnProfile").onclick = () => {
   $("#pName").value = profile.name || ""; $("#pUid").value = profile.uid || ""; $("#pServer").value = profile.server || "";
-  $("#pChar").value = profile.char || ""; $("#pBio").value = profile.bio || ""; $("#dlgProfile").showModal();
+  $("#pChar").value = profile.char || ""; $("#pBio").value = profile.bio || ""; $("#pStatus").value = profile.status || "";
+  $("#pX").value = profile.xId || ""; $("#pDiscord").value = profile.discordId || "";
+  pTimes.clear(); (profile.activeTimes || []).forEach(t => pTimes.add(t)); syncChips($("#pTimes"), pTimes);
+  pTagSet.clear(); (profile.profileTags || []).forEach(t => pTagSet.add(t)); syncChips($("#pTags"), pTagSet);
+  drawMyHead(); $("#dlgProfile").showModal();
 };
 $("#profileForm").onsubmit = async e => {
   e.preventDefault();
-  const p = { name: $("#pName").value.trim(), uid: $("#pUid").value.trim(), server: $("#pServer").value, char: $("#pChar").value.trim(), bio: $("#pBio").value.trim() };
-  if (hasNg(Object.values(p).join(" "))) { toast("使用できない表現が含まれています"); return; }
-  try { await setDoc(doc(db, "users", user.uid), { ...p, updatedAt: serverTimestamp() }); profile = p; $("#userLabel").textContent = p.name || user.email; $("#dlgProfile").close(); toast("プロフィールを保存しました"); }
+  const x = $("#pX").value.trim().replace(/^@/, "");
+  if (x && !/^[A-Za-z0-9_]{1,15}$/.test(x)) { toast("X IDは英数字とアンダースコア（15文字以内）で入力してください"); return; }
+  const p = { name: $("#pName").value.trim(), uid: $("#pUid").value.trim(), server: $("#pServer").value, char: $("#pChar").value.trim(), bio: $("#pBio").value.trim(),
+    status: $("#pStatus").value, activeTimes: [...pTimes], profileTags: [...pTagSet], xId: x, discordId: $("#pDiscord").value.trim() };
+  const bad = badText([p.name, p.char, p.bio, p.discordId].join(" ")); if (bad) { toast(bad); return; }
+  try {
+    await setDoc(doc(db, "users", user.uid), { ...p, updatedAt: serverTimestamp() }, { merge: true });
+    profile = { ...profile, ...p }; ucache.delete(user.uid); $("#userLabel").textContent = p.name || user.email; $("#hdrStatus").value = p.status;
+    $("#dlgProfile").close(); toast("プロフィールを保存しました"); render();
+  }
   catch { toast("保存に失敗しました"); }
+};
+$("#hdrStatus").onchange = async () => {
+  const s = $("#hdrStatus").value;
+  try { await setDoc(doc(db, "users", user.uid), { status: s, updatedAt: serverTimestamp() }, { merge: true }); profile.status = s; render(); toast("ステータスを更新しました"); }
+  catch { toast("更新できませんでした"); }
 };
 async function toggleList(key, val, labels) {
   if (!user) { toast("ログインが必要です"); return; }
   const on = lists[key].includes(val);
   lists[key] = on ? lists[key].filter(x => x !== val) : [...lists[key], val];
-  try { await setDoc(doc(db, "lists", user.uid), { [key]: on ? arrayRemove(val) : arrayUnion(val) }, { merge: true }); toast(labels[on ? 1 : 0]); }
+  try { await setDoc(doc(db, "lists", user.uid), { [key]: on ? arrayRemove(val) : arrayUnion(val) }, { merge: true }); if (key === "following") setDoc(doc(db, "users", user.uid), { followingCount: lists.following.length }, { merge: true }).catch(() => {}); toast(labels[on ? 1 : 0]); }
   catch { lists[key] = on ? [...lists[key], val] : lists[key].filter(x => x !== val); toast("更新できませんでした"); }
   render();
 }
@@ -159,7 +192,7 @@ function openPost(p) {
   $("#tTitle").value = p?.title || ""; $("#tName").value = p?.name ?? (profile.name || ""); $("#tUid").value = p?.gameUid ?? (profile.uid || "");
   $("#tServer").value = p?.server || profile.server || SERVERS[0]; $("#tTime").value = p?.time || TIMES[0]; $("#tContact").value = p?.contact || ""; $("#tBody").value = p?.body || "";
   $("#tMembers").value = p?.members ?? ""; $("#tCapacity").value = p?.capacity ?? ""; $("#tJoin").value = p?.joinType || JOIN_TYPES[0]; $("#tPolicy").value = p?.policy || POLICIES[0];
-  tTags.clear(); (p?.tags || []).forEach(t => tTags.add(t)); syncChips($("#tTags"), tTags); $("#dlgPost").showModal();
+  fillExpire(p); tTags.clear(); (p?.tags || []).forEach(t => tTags.add(t)); syncChips($("#tTags"), tTags); $("#dlgPost").showModal();
 }
 $("#btnNew").onclick = () => {
   if (banBlock()) return;
@@ -175,7 +208,8 @@ $("#postForm").onsubmit = async e => {
     kind, title: $("#tTitle").value.trim(), name: $("#tName").value.trim(), gameUid: $("#tUid").value.trim(), server: $("#tServer").value,
     tags: [...tTags], time: $("#tTime").value, contact: $("#tContact").value.trim(), body: $("#tBody").value.trim(),
     members: g ? Number($("#tMembers").value || 0) : null, capacity: g ? Number($("#tCapacity").value || 0) : null,
-    joinType: g ? $("#tJoin").value : null, policy: g ? $("#tPolicy").value : null
+    joinType: g ? $("#tJoin").value : null, policy: g ? $("#tPolicy").value : null,
+    ...expireFields()
   };
   const bad = badText([data.title, data.name, data.contact, data.body].join(" ")); if (bad) { $("#postErr").textContent = bad + "。内容を修正してください。"; return; }
   if (g && (data.capacity < 1 || data.members > data.capacity)) { $("#postErr").textContent = "定員は1以上にし、現在の人数は定員以下にしてください。"; return; }
@@ -197,16 +231,16 @@ $("#doneShare").onclick = () => lastPost && window.open(shareURL(lastPost), "_bl
 async function loadPosts() {
   try { const s = await getDocs(query(collection(db, "posts"), orderBy("createdAt", "desc"), limit(FETCH_LIMIT))); posts = s.docs.map(d => ({ id: d.id, ...d.data() })); }
   catch { toast("募集を読み込めませんでした。Firestoreのルールを確認してください。"); }
-  loaded = true; render();
+  loaded = true; render(); await openPending();
 }
 $("#btnRefresh").onclick = async () => {
-  const b = $("#btnRefresh"); b.disabled = true; await loadPosts(); toast("最新の投稿を読み込みました"); setTimeout(() => b.disabled = false, 5000);
+  const b = $("#btnRefresh"); b.disabled = true; ucache.clear(); await loadPosts(); toast("最新の投稿を読み込みました"); setTimeout(() => b.disabled = false, 5000);
 };
 loadPosts();
 
 const visible = () => posts.filter(p => !lists.blocked.includes(p.ownerId));
 function drawStats() {
-  const open = visible().filter(p => p.status !== "closed"), cnt = {};
+  const open = visible().filter(p => p.status !== "closed" && !isExpired(p)), cnt = {};
   open.forEach(p => (p.tags || []).forEach(t => cnt[t] = (cnt[t] || 0) + 1));
   const top = Object.entries(cnt).sort((a, b) => b[1] - a[1]).slice(0, 3);
   $("#stats").innerHTML = `<span>募集中 <b>${open.length}</b>件</span><span>フレンド <b>${open.filter(p => p.kind === "friend").length}</b></span><span class="g">ギルド <b>${open.filter(p => p.kind === "guild").length}</b></span>
@@ -218,12 +252,13 @@ function render() {
   const kw = q.toLowerCase(), me = user?.uid;
   const rows = visible().filter(p =>
     (type === "all" || (type === "mine" ? p.ownerId === me : type === "follow" ? lists.following.includes(p.ownerId) : type === "bookmark" ? lists.bookmarks.includes(p.id) : p.kind === type)) &&
-    (!fOpen || p.status !== "closed") && (!fTime || p.time === fTime) && (!fServer || p.server === fServer) &&
+    (!fOpen || (p.status !== "closed" && !isExpired(p))) && (!fTime || p.time === fTime) && (!fServer || p.server === fServer) &&
     [...fTags].every(t => (p.tags || []).includes(t)) && (!kw || [p.title, p.body, p.gameUid, p.name].some(v => (v || "").toLowerCase().includes(kw))));
   rows.sort((a, b) => fSort === "old" ? ms(a.createdAt) - ms(b.createdAt) : fSort === "upd" ? ms(b.updatedAt) - ms(a.updatedAt) : ms(b.createdAt) - ms(a.createdAt));
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE)); page = Math.min(page, pages);
   $("#count").textContent = `${rows.length}件の募集`;
-  $("#list").innerHTML = rows.length ? rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map(card).join("") : emptyHTML();
+  const pageRows = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  $("#list").innerHTML = rows.length ? pageRows.map(card).join("") : emptyHTML(); prefetchProfiles(pageRows.map(p => p.ownerId));
   $("#pager").innerHTML = pages > 1 ? `<button class="btn" data-pg="${page - 1}" ${page <= 1 ? "disabled" : ""}>前へ</button><span class="muted">${page} / ${pages}</span><button class="btn" data-pg="${page + 1}" ${page >= pages ? "disabled" : ""}>次へ</button>` : "";
 }
 function emptyHTML() {
@@ -238,16 +273,16 @@ const bumpLabel = p => { const l = bumpLeft(p); return l > 0 ? `再浮上まで 
 setInterval(() => document.querySelectorAll("[data-bump]").forEach(b => { const p = posts.find(x => x.id === b.dataset.bump); if (p) b.textContent = bumpLabel(p); }), 30000);
 
 function card(p) {
-  const mine = user && p.ownerId === user.uid, closed = p.status === "closed", g = p.kind === "guild";
+  const mine = user && p.ownerId === user.uid, closed = p.status === "closed", g = p.kind === "guild", expired = isExpired(p);
   const stale = Date.now() - ms(p.updatedAt || p.createdAt) > STALE_DAYS * 86400000;
   const bm = lists.bookmarks.includes(p.id);
-  const acts = `<button class="btn" data-detail="${p.id}">詳細・コメント</button>` + (user ? `<button class="btn ${bm ? "on" : ""}" data-bm="${p.id}">${bm ? "★ 保存済み" : "☆ 気になる"}</button>` : "") + `<button class="btn" data-share="${p.id}">Xでポスト</button>` +
+  const acts = `<button class="btn" data-detail="${p.id}">詳細・コメント</button>` + (user ? `<button class="btn ${bm ? "on" : ""}" data-bm="${p.id}">${bm ? "★ 保存済み" : "☆ 気になる"}</button>` : "") + `<button class="btn" data-share="${p.id}">Xでポスト</button><button class="btn" data-link="${p.id}">個別リンクをコピー</button>` +
     (mine ? `<button class="btn" data-edit="${p.id}">編集</button><button class="btn" data-repost="${p.id}">コピーして再募集</button><button class="btn" data-bump="${p.id}">${bumpLabel(p)}</button><button class="btn" data-toggle="${p.id}">${closed ? "募集を再開" : "募集を締め切る"}</button><button class="btn danger" data-del="${p.id}">削除</button>`
       : (user ? (reported.has(p.id) ? '<button class="btn" disabled>通報済み</button>' : `<button class="btn" data-report="${p.id}">通報</button>`) : "") + (isAdmin() ? `<button class="btn danger" data-del="${p.id}">削除(管理者)</button>` : ""));
-  return `<article class="card ${esc(p.kind)} ${closed ? "closed" : ""}">
-    <span class="badge">${KIND[p.kind] || ""}</span>${closed ? '<span class="status">募集終了</span>' : ""}${g && p.capacity > 0 && p.members >= p.capacity ? '<span class="warn-badge">満員目安</span>' : ""}${stale && !closed ? '<span class="warn-badge">更新から2週間経過</span>' : ""}
+  return `<article class="card ${esc(p.kind)} ${closed || expired ? "closed" : ""}">
+    <span class="badge">${KIND[p.kind] || ""}</span>${closed ? '<span class="status">募集終了</span>' : expired ? '<span class="status">期限切れ</span>' : ""}${g && p.capacity > 0 && p.members >= p.capacity ? '<span class="warn-badge">満員目安</span>' : ""}${stale && !closed ? '<span class="warn-badge">更新から2週間経過</span>' : ""}
     <h3>${esc(p.title)}</h3>
-    <div class="meta"><button class="name-btn" data-user="${esc(p.ownerId)}">${esc(p.name)}</button><span>サーバー: ${esc(p.server)}</span><span>時間帯: ${esc(p.time)}</span></div>
+    <div class="meta"><button class="name-btn" data-user="${esc(p.ownerId)}">${esc(p.name)}</button>${statusBadge(p.ownerId)}<span>サーバー: ${esc(p.server)}</span><span>時間帯: ${esc(p.time)}</span></div>
     ${g ? `<div class="meta"><span>人数: ${esc(p.members)}/${esc(p.capacity)}人</span><span>加入: ${esc(p.joinType)}</span><span>方針: ${esc(p.policy)}</span></div>` : ""}
     <div class="uid"><span>UID ${esc(p.gameUid)}</span><button class="btn" data-copy="${esc(p.gameUid)}">UIDをコピー</button></div>
     <div class="chips">${(p.tags || []).map(t => `<span class="chip static">${esc(t)}</span>`).join("")}</div>
@@ -264,6 +299,7 @@ $("#list").onclick = async e => {
   if (d.copy) { await copy(d.copy); toast("UIDをコピーしました！"); }
   if (d.detail) openDetail(d.detail);
   if (d.user) openUser(d.user);
+  if (d.link) { await copy(siteUrl() + "?post=" + d.link); toast("個別リンクをコピーしました"); }
   if (d.bm) toggleBm(d.bm);
   if (d.share) window.open(shareURL(find(d.share)), "_blank", "noopener");
   if (d.edit && !banBlock()) openPost(find(d.edit));
@@ -275,11 +311,11 @@ $("#list").onclick = async e => {
   if (d.bump) {
     const p = find(d.bump), l = bumpLeft(p);
     if (l > 0) { toast(`再浮上はあと${leftTxt(l)}後に実行できます`); return; }
-    try { await updateDoc(doc(db, "posts", p.id), { updatedAt: serverTimestamp(), bumpedAt: serverTimestamp() }); toast("募集を再浮上しました"); await loadPosts(); } catch { toast("更新できませんでした"); }
+    try { await updateDoc(doc(db, "posts", p.id), { updatedAt: serverTimestamp(), bumpedAt: serverTimestamp(), ...(p.expireKind ? { expiresAt: calcExpire(p.expireKind) } : {}) }); toast("募集を再浮上しました"); await loadPosts(); } catch { toast("更新できませんでした"); }
   }
   if (d.toggle) {
     const p = find(d.toggle), next = p.status === "closed" ? "open" : "closed";
-    try { await updateDoc(doc(db, "posts", p.id), { status: next, updatedAt: serverTimestamp() }); toast(next === "closed" ? "募集を締め切りました" : "募集を再開しました"); await loadPosts(); } catch { toast("更新できませんでした"); }
+    try { await updateDoc(doc(db, "posts", p.id), { status: next, updatedAt: serverTimestamp(), ...(next === "open" && p.expireKind ? { expiresAt: calcExpire(p.expireKind) } : {}) }); toast(next === "closed" ? "募集を締め切りました" : "募集を再開しました"); await loadPosts(); } catch { toast("更新できませんでした"); }
   }
   if (d.del && confirm("この募集を削除しますか？ 元に戻せません。")) { try { await deleteDoc(doc(db, "posts", d.del)); toast("募集を削除しました"); await loadPosts(); } catch { toast("削除できませんでした"); } }
   if (d.report) { reportingId = d.report; $("#rNote").value = ""; $("#dlgReport").showModal(); }
@@ -299,7 +335,7 @@ function drawDetail() {
   const mine = detail.reacts.find(r => r.uid === user?.uid)?.type, cm = detail.comments.filter(c => !lists.blocked.includes(c.uid));
   $("#detHead").innerHTML = `<h2>${esc(p.title)}</h2><p class="body">${esc(p.body)}</p>
     <div class="react">${Object.entries(REACT).map(([k, v]) => `<button class="btn ${mine === k ? "on" : ""}" data-react="${k}">${v} ${detail.reacts.filter(r => r.type === k).length}</button>`).join("")}</div>
-    <h3>コメント (${cm.length})</h3><div class="plain-list">${cm.length ? cm.map(c => `<div class="cm"><div class="muted"><span>${esc(c.name)} ・ ${fmt(c.createdAt)}</span>${user && (c.uid === user.uid || p.ownerId === user.uid || isAdmin()) ? `<button data-cdel="${c.id}">削除</button>` : ""}</div>${esc(c.text)}</div>`).join("") : '<p class="muted">まだコメントはありません。</p>'}</div>`;
+    <h3>コメント (${cm.length})</h3><div class="plain-list">${cm.length ? cm.map(c => `<div class="cm"><div class="muted"><span>${esc(c.name)} ${c.uid === p.ownerId ? '<span class="own-badge">投稿主</span>' : ""}${c.checkedByOwner ? '<span class="chk-badge">✓ 投稿主確認済み</span>' : ""} ・ ${fmt(c.createdAt)}</span><span>${user && p.ownerId === user.uid && c.uid !== p.ownerId ? `<button class="chk-btn" data-ccheck="${c.id}">${c.checkedByOwner ? "確認を解除" : "確認済みにする"}</button>` : ""}${user && (c.uid === user.uid || p.ownerId === user.uid || isAdmin()) ? `<button data-cdel="${c.id}">削除</button>` : ""}</span></div>${esc(c.text)}</div>`).join("") : '<p class="muted">まだコメントはありません。</p>'}</div>`;
 }
 $("#detHead").onclick = async e => {
   const d = e.target.dataset; if (!detail) return; const p = posts.find(x => x.id === detail.id);
@@ -310,6 +346,11 @@ $("#detHead").onclick = async e => {
       if (cur === d.react) { await deleteDoc(ref); await bumpCount(p.id, "reactionCount", -1); }
       else { await setDoc(ref, { uid: user.uid, type: d.react, createdAt: serverTimestamp() }); if (!cur) await bumpCount(p.id, "reactionCount", 1); notify(p.ownerId, `「${p.title}」に「${REACT[d.react]}」のリアクションが届きました（${myName()}さん）`); }
     } catch { toast("操作できませんでした"); }
+  }
+  if (d.ccheck) {
+    const c = detail.comments.find(x => x.id === d.ccheck);
+    try { await updateDoc(doc(db, "posts", detail.id, "comments", c.id), { checkedByOwner: !c.checkedByOwner }); if (!c.checkedByOwner) notify(c.uid, `「${p.title}」の投稿主があなたのコメントを確認しました`); }
+    catch { toast("更新できませんでした"); }
   }
   if (d.cdel) { try { await deleteDoc(doc(db, "posts", detail.id, "comments", d.cdel)); await bumpCount(detail.id, "commentCount", -1); } catch { toast("削除できませんでした"); } }
 };
@@ -326,17 +367,29 @@ async function openUser(uid) {
   $("#userBody").innerHTML = '<p class="muted">読み込み中…</p>'; $("#dlgUser").showModal();
   try {
     const [u, ps] = await Promise.all([getDoc(doc(db, "users", uid)), getDocs(query(collection(db, "posts"), where("ownerId", "==", uid), limit(30)))]);
-    const pf = u.exists() ? u.data() : {}, hist = ps.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => ms(b.createdAt) - ms(a.createdAt)), self = user?.uid === uid;
-    $("#userBody").innerHTML = `<h2>${esc(pf.name || "名前未設定")}</h2>
-      <div class="meta"><span>サーバー: ${esc(pf.server || "未設定")}</span><span>推しキャラ: ${esc(pf.char || "未設定")}</span></div>
-      <p>${esc(pf.bio || "自己紹介はまだありません。")}</p>
-      ${pf.uid ? `<div class="uid"><span>UID ${esc(pf.uid)}</span><button class="btn" data-ucopy="${esc(pf.uid)}">UIDをコピー</button></div>` : ""}
-      ${user && !self ? `<div class="row" style="margin:10px 0"><button class="btn" data-ufollow="${esc(uid)}">${lists.following.includes(uid) ? "フォロー解除" : "フォローする"}</button><button class="btn danger" data-ublock="${esc(uid)}">${lists.blocked.includes(uid) ? "ブロック解除" : "ブロックする"}</button></div>` : ""}
-      <h3>過去の募集 (${hist.length})</h3><div class="plain-list">${hist.length ? hist.map(p => `<div class="item"><b>${esc(p.title)}</b><br><span class="muted">${KIND[p.kind] || ""} ・ ${fmt(p.createdAt)}${p.status === "closed" ? " ・ 募集終了" : ""}</span></div>`).join("") : '<p class="muted">募集履歴はありません。</p>'}</div>`;
+    const pf = u.exists() ? u.data() : {}; ucache.set(uid, pf);
+    const hist = ps.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => ms(b.createdAt) - ms(a.createdAt)), self = user?.uid === uid;
+    const openN = hist.filter(p => p.status !== "closed" && !isExpired(p)).length, chipsOf = a => (a || []).map(t => `<span class="chip static">${esc(t)}</span>`).join("");
+    const xl = /^[A-Za-z0-9_]{1,15}$/.test(pf.xId || "") ? `<a href="https://x.com/${esc(pf.xId)}" target="_blank" rel="noopener noreferrer">𝕏 @${esc(pf.xId)}</a>` : "";
+    $("#userBody").innerHTML = `<div class="pf-banner"></div>
+      <div class="pf-top">${avatarHTML(pf.name)}<div class="row">${user && !self ? `<button class="btn" data-ufollow="${esc(uid)}">${lists.following.includes(uid) ? "フォロー解除" : "フォローする"}</button><button class="btn danger" data-ublock="${esc(uid)}">${lists.blocked.includes(uid) ? "ブロック解除" : "ブロックする"}</button>` : ""}</div></div>
+      <h2 class="pf-name">${esc(pf.name || "名前未設定")}</h2>${pf.status ? `<span class="st-badge">● ${esc(pf.status)}</span>` : ""}
+      <p class="pf-bio">${esc(pf.bio || "自己紹介はまだありません。")}</p>
+      <div class="pf-counts"><span><b>${self ? lists.following.length : pf.followingCount || 0}</b> フォロー中</span><span><b>${hist.length}</b> 募集</span><span><b>${openN}</b> 募集中</span></div>
+      <div class="pf-tabs"><button class="tab active" data-ptab="about">プロフィール</button><button class="tab" data-ptab="posts">過去の募集 (${hist.length})</button></div>
+      <div id="pfAbout">
+        ${pf.uid ? `<div class="uid"><span>UID ${esc(pf.uid)}</span><button class="btn" data-ucopy="${esc(pf.uid)}">UIDをコピー</button></div>` : ""}
+        <div class="meta" style="margin:8px 0"><span>サーバー: ${esc(pf.server || "未設定")}</span><span>推しキャラ: ${esc(pf.char || "未設定")}</span></div>
+        ${pf.activeTimes?.length ? `<p class="muted">活動時間帯</p><div class="chips">${chipsOf(pf.activeTimes)}</div>` : ""}
+        ${pf.profileTags?.length ? `<p class="muted">プレイスタイル・好きなタグ</p><div class="chips">${chipsOf(pf.profileTags)}</div>` : ""}
+        ${xl || pf.discordId ? `<div class="meta" style="margin-top:10px">${xl}${pf.discordId ? `<span>Discord: ${esc(pf.discordId)}</span>` : ""}</div>` : ""}
+      </div>
+      <div id="pfPosts" class="plain-list" hidden>${hist.length ? hist.map(p => `<div class="item"><b>${esc(p.title)}</b><br><span class="muted">${KIND[p.kind] || ""} ・ ${fmt(p.createdAt)}${p.status === "closed" ? " ・ 募集終了" : isExpired(p) ? " ・ 期限切れ" : ""}</span></div>`).join("") : '<p class="muted">募集履歴はありません。</p>'}</div>`;
   } catch { $("#userBody").innerHTML = '<p class="muted">プロフィールを読み込めませんでした。</p>'; }
 }
 $("#userBody").onclick = async e => {
   const d = e.target.dataset;
+  if (d.ptab) { $("#pfAbout").hidden = d.ptab !== "about"; $("#pfPosts").hidden = d.ptab !== "posts"; e.currentTarget.querySelectorAll("[data-ptab]").forEach(b => b.classList.toggle("active", b === e.target)); }
   if (d.ucopy) { await copy(d.ucopy); toast("UIDをコピーしました！"); }
   if (d.ufollow) { await toggleFollow(d.ufollow); e.target.textContent = lists.following.includes(d.ufollow) ? "フォロー解除" : "フォローする"; }
   if (d.ublock) { await toggleBlock(d.ublock); e.target.textContent = lists.blocked.includes(d.ublock) ? "ブロック解除" : "ブロックする"; }
@@ -428,3 +481,43 @@ function badText(text) { return hasNg(text) ? "使用できない表現が含ま
   $("#noticeClose").onclick = () => { try { localStorage.setItem(KEY, SITE_NOTICE.id); } catch {} $("#notice").hidden = true; };
 })();
 $("#btnFaq").onclick = () => $("#dlgFaq").showModal();
+
+// ---------- 追加機能：定型文・ステータス・期限・個別リンク ----------
+$("#quickCm").innerHTML = QUICK_COMMENTS.map((t, i) => `<button type="button" class="btn" data-qi="${i}">${esc(t)}</button>`).join("");
+$("#quickCm").onclick = e => {
+  const i = e.target.dataset.qi; if (i === undefined) return;
+  const t = $("#cText"), add = QUICK_COMMENTS[i];
+  t.value = (t.value ? t.value + (/\s$/.test(t.value) ? "" : " ") + add : add).slice(0, t.maxLength);
+  t.focus(); t.setSelectionRange(t.value.length, t.value.length);
+};
+const ucache = new Map();
+function statusBadge(uid) {
+  const s = uid === user?.uid ? profile.status : ucache.get(uid)?.status;
+  return s ? `<span class="st-badge">● ${esc(s)}</span>` : "";
+}
+async function prefetchProfiles(uids) {
+  const need = [...new Set(uids)].filter(u => u && u !== user?.uid && !ucache.has(u)); if (!need.length) return;
+  await Promise.all(need.map(async u => { try { ucache.set(u, (await getDoc(doc(db, "users", u))).data() || {}); } catch { ucache.set(u, {}); } }));
+  render();
+}
+function isExpired(p) { return !!p.expiresAt && p.status !== "closed" && Number(p.expiresAt) < Date.now(); }
+function calcExpire(kind) {
+  if (!kind || kind === "0") return null;
+  if (kind === "today") { const d = new Date(); d.setHours(23, 59, 59, 999); return d.getTime(); }
+  return Date.now() + Number(kind) * 86400000;
+}
+function fillExpire(p) {
+  const keep = !!(p?.id && p.expiresAt);
+  $("#tExpire").innerHTML = (keep ? `<option value="keep">現在の期限を維持（${new Date(Number(p.expiresAt)).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}）</option>` : "") + EXPIRE_OPTIONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join("");
+  $("#tExpire").value = keep ? "keep" : (p?.expireKind || "0");
+}
+function expireFields() {
+  const v = $("#tExpire").value;
+  if (v === "keep") { const old = posts.find(x => x.id === editingId); return { expireKind: old?.expireKind || null, expiresAt: old?.expiresAt ?? null }; }
+  return { expireKind: v === "0" ? null : v, expiresAt: calcExpire(v) };
+}
+async function openPending() {
+  if (!pendingPost) return; const id = pendingPost; pendingPost = "";
+  if (!posts.some(x => x.id === id)) { try { const s = await getDoc(doc(db, "posts", id)); if (s.exists()) { posts.push({ id, ...s.data() }); render(); } } catch {} }
+  if (posts.some(x => x.id === id)) openDetail(id); else toast("指定された募集は見つかりませんでした（削除された可能性があります）");
+}

@@ -31,6 +31,7 @@
   <div class="actions">
     <a class="support-pill" href="https://ofuse.me/everness" target="_blank" rel="noopener noreferrer" aria-label="OFUSEで運営を支援する" title="OFUSEで運営を支援する"><span class="ico" aria-hidden="true">♥</span><span class="txt">支援する</span></a>
     <button id="btnFaq" class="btn">使い方・FAQ</button>
+    <select id="hdrStatus" class="status-select" aria-label="活動ステータス" hidden></select>
     <span id="userLabel" class="muted"></span>
     <button id="btnBell" class="btn" hidden>通知 <b id="bellCount" class="bell" hidden>0</b></button>
     <button id="btnAdmin" class="btn" hidden>通報管理</button>
@@ -95,14 +96,23 @@
   </form>
 </dialog>
 
-<dialog id="dlgProfile">
+<dialog id="dlgProfile" class="wide">
   <form method="dialog" id="profileForm">
-    <h2>マイプロフィール</h2>
-    <label>プレイヤー名<input id="pName" maxlength="30"></label>
-    <label>ゲーム内UID<input id="pUid" maxlength="30"></label>
-    <label>サーバー<select id="pServer"></select></label>
-    <label>推しキャラ<input id="pChar" maxlength="30"></label>
-    <label>自己紹介一言<input id="pBio" maxlength="80"></label>
+    <div id="pfHead"></div>
+    <label>活動ステータス<select id="pStatus"></select></label>
+    <div class="grid2">
+      <label>プレイヤー名<input id="pName" maxlength="30"></label>
+      <label>ゲーム内UID<input id="pUid" maxlength="30"></label>
+      <label>サーバー<select id="pServer"></select></label>
+      <label>推しキャラ<input id="pChar" maxlength="30"></label>
+    </div>
+    <label>自己紹介<textarea id="pBio" rows="3" maxlength="160"></textarea></label>
+    <fieldset><legend>活動時間帯（複数選択可）</legend><div class="chips" id="pTimes"></div></fieldset>
+    <fieldset><legend>プレイスタイル・好きなタグ</legend><div class="chips" id="pTags"></div></fieldset>
+    <div class="grid2">
+      <label>X（旧Twitter）ID<input id="pX" maxlength="16" placeholder="@なしで入力"></label>
+      <label>Discord ID<input id="pDiscord" maxlength="32"></label>
+    </div>
     <div class="row">
       <button type="submit" class="btn primary">プロフィールを保存</button>
       <button type="button" class="btn ghost" data-close>閉じる</button>
@@ -132,6 +142,7 @@
     </fieldset>
     <fieldset><legend>プレイスタイルタグ（複数選択可）</legend><div class="chips" id="tTags"></div></fieldset>
     <label>主な活動時間帯<select id="tTime"></select></label>
+    <label>募集期限（目安）<select id="tExpire"></select></label>
     <label>連絡先ID（Discord / X など・任意）<input id="tContact" maxlength="60"></label>
     <label>募集詳細メッセージ<textarea id="tBody" rows="5" required maxlength="800"></textarea></label>
     <p id="postErr" class="err"></p>
@@ -167,6 +178,7 @@
 <dialog id="dlgDetail" class="wide">
   <div id="detHead"></div>
   <form id="cForm" method="dialog" hidden>
+    <div class="quick" id="quickCm" role="group" aria-label="定型文"></div>
     <label>質問・挨拶コメント<textarea id="cText" rows="3" maxlength="300" required></textarea></label>
     <div class="row"><button type="submit" class="btn primary">コメントを投稿</button></div>
   </form>
