@@ -1,7 +1,7 @@
-import { auth, db, ADMIN_UIDS, NG_WORDS, TAGS, TIMES, SERVERS, REPORT_REASONS, PAGE_SIZE, FETCH_LIMIT, POST_COOLDOWN_MS, JOIN_TYPES, POLICIES, BUMP_INTERVAL_MS, STALE_DAYS } from "./firebase-config.js";
+import { auth, db, ADMIN_UIDS, NG_WORDS, TAGS, TIMES, SERVERS, REPORT_REASONS, PAGE_SIZE, FETCH_LIMIT, POST_COOLDOWN_MS, JOIN_TYPES, POLICIES, BUMP_INTERVAL_MS, STALE_DAYS, SITE_NOTICE, ALLOWED_URL_HOSTS, BAD_URL_PATTERNS } from "./firebase-config.js";
 import { onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, reauthenticateWithCredential, EmailAuthProvider, deleteUser }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { collection, addDoc, updateDoc, deleteDoc, doc, getDoc, getDocs, setDoc, query, where, orderBy, limit, onSnapshot, serverTimestamp, arrayUnion, arrayRemove }
+import { collection, addDoc, updateDoc, deleteDoc, doc, getDoc, getDocs, setDoc, query, where, orderBy, limit, onSnapshot, serverTimestamp, arrayUnion, arrayRemove, increment }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const $ = s => document.querySelector(s);
@@ -21,6 +21,7 @@ let type = "all", page = 1, signup = false, loaded = false, editingId = null, re
 let q = "", fTime = "", fServer = "", fSort = "new", fOpen = true;
 let unsubNotes, unsubReports, unsubLists, unsubC, unsubR;
 const fTags = new Set(), tTags = new Set();
+let banned = false, reported = new Set();
 
 function toast(msg) {
   const t = $("#toast"); t.textContent = msg; t.classList.add("show");
@@ -109,17 +110,18 @@ $("#authReset").onclick = async () => {
   catch (err) { $("#authErr").textContent = AUTH_ERR[err.code] || `エラー: ${err.code}`; }
 };
 onAuthStateChanged(auth, async u => {
-  user = u; profile = {}; notes = []; reports = []; lists = { following: [], blocked: [], bookmarks: [] };
+  user = u; profile = {}; notes = []; reports = []; banned = false; loadReported(); lists = { following: [], blocked: [], bookmarks: [] };
   unsubNotes?.(); unsubReports?.(); unsubLists?.(); unsubNotes = unsubReports = unsubLists = null;
   if (u) {
     try { const s = await getDoc(doc(db, "users", u.uid)); profile = s.exists() ? s.data() : {}; } catch {}
+    try { banned = (await getDoc(doc(db, "banned", u.uid))).exists(); } catch {}
     unsubLists = onSnapshot(doc(db, "lists", u.uid), s => { const d = s.data() || {}; lists = { following: d.following || [], blocked: d.blocked || [], bookmarks: d.bookmarks || [] }; render(); }, () => {});
     unsubNotes = onSnapshot(query(collection(db, "notifications"), where("to", "==", u.uid), limit(30)),
       s => { notes = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => ms(b.createdAt) - ms(a.createdAt)); drawBell(); }, () => {});
     if (isAdmin()) unsubReports = onSnapshot(query(collection(db, "reports"), orderBy("createdAt", "desc"), limit(50)), s => { reports = s.docs.map(d => ({ id: d.id, ...d.data() })); drawAdmin(); }, () => {});
   }
   ["#btnLogout", "#btnNew", "#btnProfile", "#btnBell", "#btnSettings", "#tabMine", "#tabFollow", "#tabBm"].forEach(s => $(s).hidden = !u);
-  $("#btnLogin").hidden = !!u; $("#btnAdmin").hidden = !isAdmin();
+  $("#btnLogin").hidden = !!u; $("#btnAdmin").hidden = !isAdmin(); $("#banBar").hidden = !banned;
   if (!u && ["mine", "follow", "bookmark"].includes(type)) { type = "all"; applyUI(); writeURL(); }
   $("#userLabel").textContent = u ? (profile.name || u.email) : "";
   drawBell(); render();
@@ -160,12 +162,14 @@ function openPost(p) {
   tTags.clear(); (p?.tags || []).forEach(t => tTags.add(t)); syncChips($("#tTags"), tTags); $("#dlgPost").showModal();
 }
 $("#btnNew").onclick = () => {
+  if (banBlock()) return;
   const wait = POST_COOLDOWN_MS - (Date.now() - Number(localStorage.getItem("nte_last_post") || 0));
   if (wait > 0) { toast(`連続投稿は制限しています。あと${Math.ceil(wait / 1000)}秒お待ちください`); return; }
   openPost(null);
 };
 $("#postForm").onsubmit = async e => {
   e.preventDefault();
+  if (banBlock()) return;
   const kind = document.querySelector("[name=kind]:checked").value, g = kind === "guild";
   const data = {
     kind, title: $("#tTitle").value.trim(), name: $("#tName").value.trim(), gameUid: $("#tUid").value.trim(), server: $("#tServer").value,
@@ -173,13 +177,13 @@ $("#postForm").onsubmit = async e => {
     members: g ? Number($("#tMembers").value || 0) : null, capacity: g ? Number($("#tCapacity").value || 0) : null,
     joinType: g ? $("#tJoin").value : null, policy: g ? $("#tPolicy").value : null
   };
-  if (hasNg([data.title, data.name, data.contact, data.body].join(" "))) { $("#postErr").textContent = "投稿内容に使用できない表現が含まれています。内容を修正してください。"; return; }
+  const bad = badText([data.title, data.name, data.contact, data.body].join(" ")); if (bad) { $("#postErr").textContent = bad + "。内容を修正してください。"; return; }
   if (g && (data.capacity < 1 || data.members > data.capacity)) { $("#postErr").textContent = "定員は1以上にし、現在の人数は定員以下にしてください。"; return; }
   try {
-    if (editingId) { await updateDoc(doc(db, "posts", editingId), { ...data, updatedAt: serverTimestamp() }); $("#dlgPost").close(); toast("募集を更新しました"); }
+    if (editingId) { await updateDoc(doc(db, "posts", editingId), { ...data, updatedAt: serverTimestamp() }); $("#dlgPost").close(); toast("募集を更新しました"); loadPosts(); }
     else {
-      await addDoc(collection(db, "posts"), { ...data, status: "open", ownerId: user.uid, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
-      localStorage.setItem("nte_last_post", String(Date.now())); lastPost = data; $("#dlgPost").close(); $("#dlgDone").showModal();
+      await addDoc(collection(db, "posts"), { ...data, status: "open", commentCount: 0, reactionCount: 0, ownerId: user.uid, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+      localStorage.setItem("nte_last_post", String(Date.now())); lastPost = data; loadPosts(); $("#dlgPost").close(); $("#dlgDone").showModal();
     }
   } catch { $("#postErr").textContent = "保存に失敗しました。ログイン状態を確認してください。"; }
 };
@@ -190,9 +194,15 @@ function shareURL(p) {
 $("#doneShare").onclick = () => lastPost && window.open(shareURL(lastPost), "_blank", "noopener");
 
 // ---------- 一覧 ----------
-onSnapshot(query(collection(db, "posts"), orderBy("createdAt", "desc"), limit(FETCH_LIMIT)),
-  s => { posts = s.docs.map(d => ({ id: d.id, ...d.data() })); loaded = true; render(); },
-  () => { loaded = true; posts = []; $("#list").innerHTML = `<p class="empty">募集を読み込めませんでした。Firestoreのルールを確認してください。</p>`; });
+async function loadPosts() {
+  try { const s = await getDocs(query(collection(db, "posts"), orderBy("createdAt", "desc"), limit(FETCH_LIMIT))); posts = s.docs.map(d => ({ id: d.id, ...d.data() })); }
+  catch { toast("募集を読み込めませんでした。Firestoreのルールを確認してください。"); }
+  loaded = true; render();
+}
+$("#btnRefresh").onclick = async () => {
+  const b = $("#btnRefresh"); b.disabled = true; await loadPosts(); toast("最新の投稿を読み込みました"); setTimeout(() => b.disabled = false, 5000);
+};
+loadPosts();
 
 const visible = () => posts.filter(p => !lists.blocked.includes(p.ownerId));
 function drawStats() {
@@ -232,16 +242,17 @@ function card(p) {
   const stale = Date.now() - ms(p.updatedAt || p.createdAt) > STALE_DAYS * 86400000;
   const bm = lists.bookmarks.includes(p.id);
   const acts = `<button class="btn" data-detail="${p.id}">詳細・コメント</button>` + (user ? `<button class="btn ${bm ? "on" : ""}" data-bm="${p.id}">${bm ? "★ 保存済み" : "☆ 気になる"}</button>` : "") + `<button class="btn" data-share="${p.id}">Xでポスト</button>` +
-    (mine ? `<button class="btn" data-edit="${p.id}">編集</button><button class="btn" data-bump="${p.id}">${bumpLabel(p)}</button><button class="btn" data-toggle="${p.id}">${closed ? "募集を再開" : "募集を締め切る"}</button><button class="btn danger" data-del="${p.id}">削除</button>`
-      : (user ? `<button class="btn" data-report="${p.id}">通報</button>` : "") + (isAdmin() ? `<button class="btn danger" data-del="${p.id}">削除(管理者)</button>` : ""));
+    (mine ? `<button class="btn" data-edit="${p.id}">編集</button><button class="btn" data-repost="${p.id}">コピーして再募集</button><button class="btn" data-bump="${p.id}">${bumpLabel(p)}</button><button class="btn" data-toggle="${p.id}">${closed ? "募集を再開" : "募集を締め切る"}</button><button class="btn danger" data-del="${p.id}">削除</button>`
+      : (user ? (reported.has(p.id) ? '<button class="btn" disabled>通報済み</button>' : `<button class="btn" data-report="${p.id}">通報</button>`) : "") + (isAdmin() ? `<button class="btn danger" data-del="${p.id}">削除(管理者)</button>` : ""));
   return `<article class="card ${esc(p.kind)} ${closed ? "closed" : ""}">
-    <span class="badge">${KIND[p.kind] || ""}</span>${closed ? '<span class="status">募集終了</span>' : ""}${stale && !closed ? '<span class="warn-badge">更新から2週間経過</span>' : ""}
+    <span class="badge">${KIND[p.kind] || ""}</span>${closed ? '<span class="status">募集終了</span>' : ""}${g && p.capacity > 0 && p.members >= p.capacity ? '<span class="warn-badge">満員目安</span>' : ""}${stale && !closed ? '<span class="warn-badge">更新から2週間経過</span>' : ""}
     <h3>${esc(p.title)}</h3>
     <div class="meta"><button class="name-btn" data-user="${esc(p.ownerId)}">${esc(p.name)}</button><span>サーバー: ${esc(p.server)}</span><span>時間帯: ${esc(p.time)}</span></div>
     ${g ? `<div class="meta"><span>人数: ${esc(p.members)}/${esc(p.capacity)}人</span><span>加入: ${esc(p.joinType)}</span><span>方針: ${esc(p.policy)}</span></div>` : ""}
     <div class="uid"><span>UID ${esc(p.gameUid)}</span><button class="btn" data-copy="${esc(p.gameUid)}">UIDをコピー</button></div>
     <div class="chips">${(p.tags || []).map(t => `<span class="chip static">${esc(t)}</span>`).join("")}</div>
     <p class="body">${esc(p.body)}</p>
+    <div class="meta"><span>💬 ${Math.max(0, p.commentCount || 0)}</span><span>👍 ${Math.max(0, p.reactionCount || 0)}</span></div>
     <div class="foot"><span>${p.contact ? "連絡先: " + esc(p.contact) : ""}</span><span>${fmt(p.updatedAt || p.createdAt)}</span></div>
     <div class="card-actions">${acts}</div>
   </article>`;
@@ -255,17 +266,22 @@ $("#list").onclick = async e => {
   if (d.user) openUser(d.user);
   if (d.bm) toggleBm(d.bm);
   if (d.share) window.open(shareURL(find(d.share)), "_blank", "noopener");
-  if (d.edit) openPost(find(d.edit));
+  if (d.edit && !banBlock()) openPost(find(d.edit));
+  if (d.repost && !banBlock()) {
+    const wait = POST_COOLDOWN_MS - (Date.now() - Number(localStorage.getItem("nte_last_post") || 0));
+    if (wait > 0) { toast(`連続投稿は制限しています。あと${Math.ceil(wait / 1000)}秒お待ちください`); return; }
+    openPost({ ...find(d.repost), id: null }); $("#postTitleH").textContent = "募集を再投稿"; $("#postSubmit").textContent = "投稿する";
+  }
   if (d.bump) {
     const p = find(d.bump), l = bumpLeft(p);
     if (l > 0) { toast(`再浮上はあと${leftTxt(l)}後に実行できます`); return; }
-    try { await updateDoc(doc(db, "posts", p.id), { updatedAt: serverTimestamp(), bumpedAt: serverTimestamp() }); toast("募集を再浮上しました"); } catch { toast("更新できませんでした"); }
+    try { await updateDoc(doc(db, "posts", p.id), { updatedAt: serverTimestamp(), bumpedAt: serverTimestamp() }); toast("募集を再浮上しました"); await loadPosts(); } catch { toast("更新できませんでした"); }
   }
   if (d.toggle) {
     const p = find(d.toggle), next = p.status === "closed" ? "open" : "closed";
-    try { await updateDoc(doc(db, "posts", p.id), { status: next, updatedAt: serverTimestamp() }); toast(next === "closed" ? "募集を締め切りました" : "募集を再開しました"); } catch { toast("更新できませんでした"); }
+    try { await updateDoc(doc(db, "posts", p.id), { status: next, updatedAt: serverTimestamp() }); toast(next === "closed" ? "募集を締め切りました" : "募集を再開しました"); await loadPosts(); } catch { toast("更新できませんでした"); }
   }
-  if (d.del && confirm("この募集を削除しますか？ 元に戻せません。")) { try { await deleteDoc(doc(db, "posts", d.del)); toast("募集を削除しました"); } catch { toast("削除できませんでした"); } }
+  if (d.del && confirm("この募集を削除しますか？ 元に戻せません。")) { try { await deleteDoc(doc(db, "posts", d.del)); toast("募集を削除しました"); await loadPosts(); } catch { toast("削除できませんでした"); } }
   if (d.report) { reportingId = d.report; $("#rNote").value = ""; $("#dlgReport").showModal(); }
 };
 
@@ -291,16 +307,17 @@ $("#detHead").onclick = async e => {
     if (!user) { toast("ログインが必要です"); return; }
     const ref = doc(db, "posts", detail.id, "reactions", user.uid), cur = detail.reacts.find(r => r.uid === user.uid)?.type;
     try {
-      if (cur === d.react) await deleteDoc(ref);
-      else { await setDoc(ref, { uid: user.uid, type: d.react, createdAt: serverTimestamp() }); notify(p.ownerId, `「${p.title}」に「${REACT[d.react]}」のリアクションが届きました（${myName()}さん）`); }
+      if (cur === d.react) { await deleteDoc(ref); await bumpCount(p.id, "reactionCount", -1); }
+      else { await setDoc(ref, { uid: user.uid, type: d.react, createdAt: serverTimestamp() }); if (!cur) await bumpCount(p.id, "reactionCount", 1); notify(p.ownerId, `「${p.title}」に「${REACT[d.react]}」のリアクションが届きました（${myName()}さん）`); }
     } catch { toast("操作できませんでした"); }
   }
-  if (d.cdel) { try { await deleteDoc(doc(db, "posts", detail.id, "comments", d.cdel)); } catch { toast("削除できませんでした"); } }
+  if (d.cdel) { try { await deleteDoc(doc(db, "posts", detail.id, "comments", d.cdel)); await bumpCount(detail.id, "commentCount", -1); } catch { toast("削除できませんでした"); } }
 };
 $("#cForm").onsubmit = async e => {
-  e.preventDefault(); const text = $("#cText").value.trim(), p = posts.find(x => x.id === detail?.id); if (!p || !text) return;
-  if (hasNg(text)) { toast("使用できない表現が含まれています"); return; }
-  try { await addDoc(collection(db, "posts", p.id, "comments"), { uid: user.uid, name: myName(), text, createdAt: serverTimestamp() }); $("#cText").value = ""; notify(p.ownerId, `「${p.title}」に${myName()}さんからコメントが届きました`); }
+  e.preventDefault();
+  if (banBlock()) return; const text = $("#cText").value.trim(), p = posts.find(x => x.id === detail?.id); if (!p || !text) return;
+  const bad = badText(text); if (bad) { toast(bad); return; }
+  try { await addDoc(collection(db, "posts", p.id, "comments"), { uid: user.uid, name: myName(), text, createdAt: serverTimestamp() }); await bumpCount(p.id, "commentCount", 1); $("#cText").value = ""; notify(p.ownerId, `「${p.title}」に${myName()}さんからコメントが届きました`); }
   catch { toast("コメントできませんでした"); }
 };
 
@@ -359,7 +376,7 @@ $("#reportForm").onsubmit = async e => {
   e.preventDefault(); const p = posts.find(x => x.id === reportingId); if (!p) return;
   try {
     await setDoc(doc(db, "reports", `${p.id}_${user.uid}`), { postId: p.id, postTitle: p.title, postOwner: p.ownerId, reporter: user.uid, reason: $("#rReason").value, note: $("#rNote").value.trim(), createdAt: serverTimestamp() });
-    notify(p.ownerId, `あなたの募集「${p.title}」が通報されました。内容を見直してください。`); $("#dlgReport").close(); toast("通報を受け付けました");
+    notify(p.ownerId, `あなたの募集「${p.title}」が通報されました。内容を見直してください。`); reported.add(p.id); try { localStorage.setItem("nte_reported_" + user.uid, JSON.stringify([...reported])); } catch {} render(); $("#dlgReport").close(); toast("通報を受け付けました");
   } catch { toast("通報できませんでした（同じ募集には1回のみ通報できます）"); }
 };
 function drawBell() {
@@ -370,13 +387,44 @@ $("#btnBell").onclick = () => $("#dlgBell").showModal();
 $("#bellRead").onclick = async () => { try { await Promise.all(notes.filter(x => !x.read).map(x => updateDoc(doc(db, "notifications", x.id), { read: true }))); } catch { toast("更新できませんでした"); } };
 function drawAdmin() {
   $("#adminList").innerHTML = reports.length ? reports.map(r => `<div class="item"><b>${esc(r.postTitle)}</b><br>理由: ${esc(r.reason)}${r.note ? " / " + esc(r.note) : ""}<br><span class="muted">${fmt(r.createdAt)}${posts.some(p => p.id === r.postId) ? "" : " ・投稿は削除済み"}</span>
-    <div class="row"><button class="btn danger" data-adel="${esc(r.postId)}">投稿を削除</button><button class="btn" data-adismiss="${esc(r.id)}">通報を解決済みにする</button></div></div>`).join("") : '<p class="muted">通報はありません。</p>';
+    <div class="row"><button class="btn danger" data-adel="${esc(r.postId)}">投稿を削除</button><button class="btn" data-adismiss="${esc(r.id)}">通報を解決済みにする</button><button class="btn danger" data-aban="${esc(r.postOwner)}">投稿者をBANする</button><button class="btn" data-aunban="${esc(r.postOwner)}">BAN解除</button></div></div>`).join("") : '<p class="muted">通報はありません。</p>';
 }
 $("#btnAdmin").onclick = () => { drawAdmin(); $("#dlgAdmin").showModal(); };
 $("#adminList").onclick = async e => {
   const d = e.target.dataset;
   try {
-    if (d.adel && confirm("この投稿を削除しますか？")) { await deleteDoc(doc(db, "posts", d.adel)); toast("投稿を削除しました"); }
+    if (d.adel && confirm("この投稿を削除しますか？")) { await deleteDoc(doc(db, "posts", d.adel)); toast("投稿を削除しました"); await loadPosts(); }
+    if (d.aban && confirm("この投稿者をBAN（利用停止）しますか？")) { await setDoc(doc(db, "banned", d.aban), { by: user.uid, createdAt: serverTimestamp() }); toast("投稿者をBANしました"); }
+    if (d.aunban) { await deleteDoc(doc(db, "banned", d.aunban)); toast("BANを解除しました"); }
     if (d.adismiss) { await deleteDoc(doc(db, "reports", d.adismiss)); toast("通報を解決済みにしました"); }
   } catch { toast("操作できませんでした"); }
 };
+
+// ---------- 追加機能：件数・BAN・URL検査・通報済み・お知らせ・FAQ ----------
+async function bumpCount(id, field, n) {
+  try {
+    await updateDoc(doc(db, "posts", id), { [field]: increment(n) });
+    const p = posts.find(x => x.id === id); if (p) { p[field] = Math.max(0, (p[field] || 0) + n); render(); }
+  } catch {}
+}
+function banBlock() { if (banned) { toast("利用停止中のため、投稿・編集・コメントはできません"); return true; } return false; }
+function loadReported() {
+  try { reported = new Set(JSON.parse(localStorage.getItem("nte_reported_" + (user?.uid || "")) || "[]")); } catch { reported = new Set(); }
+}
+function badUrl(text) {
+  if (BAD_URL_PATTERNS.some(re => re.test(text))) return true;
+  const urls = text.match(/(?:https?:\/\/|www\.)[^\s]+/gi) || [];
+  return urls.some(u => {
+    try { const h = new URL(u.startsWith("www.") ? "https://" + u : u).hostname.toLowerCase().replace(/^www\./, ""); return !ALLOWED_URL_HOSTS.some(a => h === a || h.endsWith("." + a)); }
+    catch { return true; }
+  });
+}
+function badText(text) { return hasNg(text) ? "使用できない表現が含まれています" : badUrl(text) ? "許可されていないURLが含まれています（短縮URL・外部リンクは使用できません）" : ""; }
+
+(function notice() {
+  const KEY = "nte_notice_closed";
+  let closed = ""; try { closed = localStorage.getItem(KEY) || ""; } catch {}
+  if (SITE_NOTICE?.text && closed !== SITE_NOTICE.id) { $("#noticeText").textContent = SITE_NOTICE.text; $("#notice").hidden = false; }
+  $("#noticeClose").onclick = () => { try { localStorage.setItem(KEY, SITE_NOTICE.id); } catch {} $("#notice").hidden = true; };
+})();
+$("#btnFaq").onclick = () => $("#dlgFaq").showModal();

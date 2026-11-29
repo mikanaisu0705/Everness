@@ -9,7 +9,17 @@
 <meta property="og:title" content="NTE 募集掲示板 | フレンド・ギルド募集">
 <meta property="og:description" content="NTEのフレンド・ギルド募集掲示板。プレイスタイルや活動時間帯で仲間を探せます。">
 <meta property="og:locale" content="ja_JP">
-<meta name="twitter:card" content="summary">
+<meta property="og:url" content="[https://mikanaisu0705.github.io/Everness/](https://mikanaisu0705.github.io/Everness/)">
+<meta property="og:site_name" content="NTE 募集掲示板">
+<meta property="og:image" content="https://example.com/ogp.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="NTE 募集掲示板 | フレンド・ギルド募集">
+<meta name="twitter:image" content="https://example.com/ogp.png">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebSite","name":"NTE 募集掲示板","alternateName":"NTE掲示板","url":"https://mikanaisu0705.github.io/Everness/","inLanguage":"ja","description":"Neverness to Everness（NTE）のフレンド・ギルド募集掲示板。","potentialAction":{"@type":"SearchAction","target":"https://mikanaisu0705.github.io/Everness/?q={search_term_string}","query-input":"required name=search_term_string"}}
+</script>
 <meta name="theme-color" content="#07090f">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
@@ -20,6 +30,7 @@
   <h1><a href="./" id="home" title="初期画面に戻る">NTE <span>募集掲示板</span></a></h1>
   <div class="actions">
     <a class="support-pill" href="https://ofuse.me/everness" target="_blank" rel="noopener noreferrer" aria-label="OFUSEで運営を支援する" title="OFUSEで運営を支援する"><span class="ico" aria-hidden="true">♥</span><span class="txt">支援する</span></a>
+    <button id="btnFaq" class="btn">使い方・FAQ</button>
     <span id="userLabel" class="muted"></span>
     <button id="btnBell" class="btn" hidden>通知 <b id="bellCount" class="bell" hidden>0</b></button>
     <button id="btnAdmin" class="btn" hidden>通報管理</button>
@@ -30,6 +41,8 @@
     <button id="btnLogout" class="btn" hidden>ログアウト</button>
   </div>
 </header>
+<div id="notice" class="notice" role="region" aria-label="運営からのお知らせ" hidden><span id="noticeText"></span><button id="noticeClose" type="button" aria-label="お知らせを閉じる">✕</button></div>
+<div id="banBar" class="notice ban" role="alert" hidden>このアカウントは利用停止中です。募集の投稿・編集・コメントはできません。ご不明な点は「お問い合わせ」からご連絡ください。</div>
 
 <main>
   <section class="stats" id="stats" aria-label="募集の統計"></section>
@@ -53,7 +66,7 @@
     <label class="check"><input type="checkbox" id="fOpen" checked> 募集中のみ</label>
     <div class="chips" id="fTags"></div>
   </section>
-  <p id="count" class="muted"></p>
+  <div class="listbar"><p id="count" class="muted"></p><button id="btnRefresh" class="btn">↻ 最新の投稿を読み込む</button></div>
   <section id="list" class="grid"></section>
   <nav id="pager" class="pager" aria-label="ページ送り"></nav>
 </main>
@@ -127,6 +140,21 @@
       <button type="button" class="btn ghost" data-close>閉じる</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="dlgFaq" class="wide">
+  <h2>使い方・FAQ</h2>
+  <div class="faq">
+    <h3>ゲーム内UIDの確認方法</h3>
+    <p>ゲーム内のプロフィール（またはメニューの設定画面）に表示される数字がUIDです。表示位置はアップデートで変わることがあります。見つからない場合は、ゲーム内のプロフィール画面を開いて確認してください。UIDは「マイプロフィール」に保存しておくと、投稿時に自動入力されます。</p>
+    <h3>連絡先ID（Discord / X）の安全な書き方</h3>
+    <p>Discordのユーザー名やXのIDだけを書きます。メールアドレス、電話番号、本名、住所は書かないでください。短縮URLや外部サイトへの誘導リンクは投稿できません。やり取りは、まずコメントや公開されている連絡先で行い、相手を確認してから進めましょう。</p>
+    <h3>募集の締め切り・再浮上のやり方</h3>
+    <p>自分の投稿カードの「募集を締め切る」で募集を終了できます（「募集を再開」で戻せます）。「更新（再浮上）」を押すと一覧の上位に出ます。再浮上は24時間に1回です。同じ内容でもう一度募集したいときは「コピーして再募集」が便利です。</p>
+    <h3>通報・ブロックの使い方</h3>
+    <p>問題のある投稿は、カードの「通報」から理由を選んで送ってください（同じ投稿には1回のみ）。見たくないユーザーは、投稿者名をクリックして開くプロフィールから「ブロックする」を選ぶと、その人の募集とコメントが非表示になります。解除は「設定」のブロックリストから行えます。</p>
+  </div>
+  <div class="row"><button class="btn ghost" data-close>閉じる</button></div>
 </dialog>
 
 <dialog id="dlgDone">

@@ -1,0 +1,15 @@
+{
+  "name": "NTE 募集掲示板",
+  "short_name": "NTE掲示板",
+  "description": "Neverness to Everness（NTE）のフレンド・ギルド募集掲示板",
+  "lang": "ja",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#07090f",
+  "theme_color": "#07090f",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}

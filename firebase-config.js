@@ -31,3 +31,10 @@ export const JOIN_TYPES = ["自由参加","承認制","要面接・Discord必須
 export const POLICIES = ["VC必須","VCあり・聞き専可","VCなし・チャット中心","ノルマなし","週1ログイン必須"];
 export const BUMP_INTERVAL_MS = 24 * 60 * 60 * 1000; // 再浮上は24時間に1回
 export const STALE_DAYS = 14;                        // 古い募集の注意表示までの日数
+
+// 運営からのお知らせ（idを変えると、閉じたユーザーにも再表示されます）
+export const SITE_NOTICE = { id: "notice-2026-11-29", text: "NTE 募集掲示板へようこそ！募集の投稿・コメントは、利用規約を守ってご利用ください。不具合や要望は「お問い合わせ」からお知らせください。" };
+// 投稿・コメントで許可する外部リンクのドメイン（これ以外のURLはブロック）
+export const ALLOWED_URL_HOSTS = ["discord.gg", "discord.com", "x.com", "twitter.com", "ofuse.me"];
+// 短縮URL・外部勧誘リンクなどのパターン
+export const BAD_URL_PATTERNS = [/bit\.ly/i, /tinyurl\.com/i, /\bt\.co\//i, /goo\.gl/i, /is\.gd/i, /ow\.ly/i, /cutt\.ly/i, /lin\.ee/i, /\bt\.me\//i, /line\.me\/ti/i, /line\.me\/r\/ti/i, /openchat/i];

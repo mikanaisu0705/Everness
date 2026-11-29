@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://mikanaisu0705.github.io/Everness/sitemap.xml

@@ -1,0 +1,72 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isAdmin() { return signedIn() && request.auth.uid in ["qgDsYmxtJfbM18L6yIrTgMyEs5E3"]; }
+    function isBanned() { return exists(/databases/$(database)/documents/banned/$(request.auth.uid)); }
+    // 短縮URL・勧誘リンクを含まないこと
+    function okText(s) { return !s.lower().matches('.*(bit\\.ly|tinyurl\\.com|t\\.me/|line\\.me/ti|cutt\\.ly|lin\\.ee).*'); }
+    function postOwner(pid) { return get(/databases/$(database)/documents/posts/$(pid)).data.ownerId; }
+    function validPost(d) {
+      return d.title is string && d.title.size() > 0 && d.title.size() <= 60 && okText(d.title)
+        && d.body is string && d.body.size() > 0 && d.body.size() <= 800 && okText(d.body)
+        && d.kind in ['friend', 'guild']
+        && d.ownerId == request.auth.uid
+        && (!('contact' in d) || (d.contact is string && d.contact.size() <= 60 && okText(d.contact)));
+    }
+    function counterDelta(f) { return request.resource.data.get(f, 0) - resource.data.get(f, 0); }
+
+    match /posts/{id} {
+      allow read: if true;
+      allow create: if signedIn() && !isBanned() && validPost(request.resource.data)
+                    && request.resource.data.get('commentCount', 0) == 0
+                    && request.resource.data.get('reactionCount', 0) == 0;
+      allow update: if signedIn() && !isBanned() && (
+        // 投稿者本人：内容の更新（件数は変更不可）
+        (resource.data.ownerId == request.auth.uid && validPost(request.resource.data)
+          && counterDelta('commentCount') == 0 && counterDelta('reactionCount') == 0)
+        // 認証済みユーザー：件数のみ±1の増減
+        || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['commentCount', 'reactionCount'])
+          && counterDelta('commentCount') >= -1 && counterDelta('commentCount') <= 1
+          && counterDelta('reactionCount') >= -1 && counterDelta('reactionCount') <= 1));
+      allow delete: if signedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+
+      match /comments/{cid} {
+        allow read: if true;
+        allow create: if signedIn() && !isBanned() && request.resource.data.uid == request.auth.uid
+                      && request.resource.data.text is string && request.resource.data.text.size() > 0
+                      && request.resource.data.text.size() <= 300 && okText(request.resource.data.text);
+        allow delete: if signedIn() && (resource.data.uid == request.auth.uid
+                      || postOwner(id) == request.auth.uid || isAdmin());
+      }
+      match /reactions/{rid} {
+        allow read: if true;
+        allow create, update: if signedIn() && rid == request.auth.uid && request.resource.data.uid == request.auth.uid;
+        allow delete: if signedIn() && (rid == request.auth.uid || postOwner(id) == request.auth.uid || isAdmin());
+      }
+    }
+
+    match /banned/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow create, update, delete: if isAdmin();
+    }
+    match /users/{uid} {
+      allow read: if true;
+      allow write: if signedIn() && request.auth.uid == uid;
+    }
+    match /lists/{uid} {
+      allow read, write: if signedIn() && request.auth.uid == uid;
+    }
+    match /reports/{id} {
+      allow create: if signedIn() && request.resource.data.reporter == request.auth.uid
+                    && id == request.resource.data.postId + "_" + request.auth.uid;
+      allow read, delete: if isAdmin();
+    }
+    match /notifications/{id} {
+      allow create: if signedIn() && request.resource.data.from == request.auth.uid;
+      allow read, delete: if signedIn() && resource.data.to == request.auth.uid;
+      allow update: if signedIn() && resource.data.to == request.auth.uid
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+    }
+  }
+}

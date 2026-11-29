@@ -150,3 +150,17 @@ dialog.wide{width:min(660px,94vw)}
 .support-note a{color:var(--neon)}
 @media(max-width:640px){.support-pill{padding:6px 10px}.support-pill .txt{display:none}}
 @media(prefers-reduced-motion:reduce){.support-pill,.support-btn{transition:none}}
+
+/* ---- v4 additions ---- */
+.notice{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px clamp(14px,4vw,40px);font-size:13px;
+  background:linear-gradient(90deg,rgba(255,61,139,.16),rgba(53,230,255,.16));border-bottom:1px solid var(--line)}
+.notice button{background:none;border:0;color:var(--text);font-size:16px;cursor:pointer;padding:2px 8px;border-radius:8px}
+.notice button:hover{color:var(--neon)}
+.notice.ban{justify-content:flex-start;background:rgba(255,107,107,.18);color:#ffd5d5;border-bottom-color:var(--warn)}
+.listbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+.listbar p{margin:0}
+.listbar .btn{padding:5px 12px;font-size:13px}
+.listbar .btn[disabled]{opacity:.5;cursor:default;pointer-events:none}
+.faq h3{margin:16px 0 4px;font-size:15px;color:var(--neon)}
+.faq p{margin:0;font-size:14px;color:#c8cde0}
+.card-actions .btn[disabled]{opacity:.5;cursor:default;pointer-events:none}
