@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NTE 募集掲示板 | フレンド・ギルド募集</title>
+<meta name="description" content="Neverness to Everness（NTE）のフレンド・ギルド（組織/チーム）募集掲示板。プレイスタイルや活動時間帯で仲間を探せます。">
+<meta property="og:type" content="website">
+<meta property="og:title" content="NTE 募集掲示板 | フレンド・ギルド募集">
+<meta property="og:description" content="NTEのフレンド・ギルド募集掲示板。プレイスタイルや活動時間帯で仲間を探せます。">
+<meta property="og:locale" content="ja_JP">
+<meta name="twitter:card" content="summary">
+<meta name="theme-color" content="#07090f">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1><a href="./" id="home" title="初期画面に戻る">NTE <span>募集掲示板</span></a></h1>
+  <div class="actions">
+    <a class="support-pill" href="https://ofuse.me/everness" target="_blank" rel="noopener noreferrer" aria-label="OFUSEで運営を支援する" title="OFUSEで運営を支援する"><span class="ico" aria-hidden="true">♥</span><span class="txt">支援する</span></a>
+    <span id="userLabel" class="muted"></span>
+    <button id="btnBell" class="btn" hidden>通知 <b id="bellCount" class="bell" hidden>0</b></button>
+    <button id="btnAdmin" class="btn" hidden>通報管理</button>
+    <button id="btnNew" class="btn primary" hidden>募集を投稿</button>
+    <button id="btnProfile" class="btn" hidden>マイプロフィール</button>
+    <button id="btnSettings" class="btn" hidden>設定</button>
+    <button id="btnLogin" class="btn">ログイン / 新規登録</button>
+    <button id="btnLogout" class="btn" hidden>ログアウト</button>
+  </div>
+</header>
+
+<main>
+  <section class="stats" id="stats" aria-label="募集の統計"></section>
+  <nav class="tabs" id="tabs">
+    <button class="tab active" data-type="all">すべて</button>
+    <button class="tab" data-type="friend">フレンド募集</button>
+    <button class="tab" data-type="guild">ギルド募集</button>
+    <button class="tab" data-type="follow" id="tabFollow" hidden>フォロー中</button>
+    <button class="tab" data-type="bookmark" id="tabBm" hidden>ブックマーク</button>
+    <button class="tab" data-type="mine" id="tabMine" hidden>自分の投稿</button>
+  </nav>
+  <section class="filters">
+    <input id="q" type="search" placeholder="タイトル・本文・UID・投稿者名で検索">
+    <select id="fTime"></select>
+    <select id="fServer"></select>
+    <select id="fSort">
+      <option value="new">新しい順</option>
+      <option value="old">古い順</option>
+      <option value="upd">更新順</option>
+    </select>
+    <label class="check"><input type="checkbox" id="fOpen" checked> 募集中のみ</label>
+    <div class="chips" id="fTags"></div>
+  </section>
+  <p id="count" class="muted"></p>
+  <section id="list" class="grid"></section>
+  <nav id="pager" class="pager" aria-label="ページ送り"></nav>
+</main>
+
+<footer class="foot-site">
+  <a href="terms.html#terms">利用規約</a>
+  <a href="terms.html#privacy">プライバシーポリシー</a>
+  <a href="terms.html#contact">お問い合わせ</a>
+  <a class="support-btn" href="https://ofuse.me/everness" target="_blank" rel="noopener noreferrer"><span aria-hidden="true">♥</span> 運営・サーバー維持費を支援する（OFUSE）</a>
+  <span class="muted">本サイトは非公式のファンサイトです。Neverness to Everness に関する権利は各権利者に帰属します。</span>
+</footer>
+
+<dialog id="dlgAuth">
+  <form method="dialog" id="authForm">
+    <h2 id="authTitle">ログイン</h2>
+    <label>メールアドレス<input type="email" id="aEmail" required autocomplete="email"></label>
+    <label>パスワード（6文字以上）<input type="password" id="aPass" required minlength="6" autocomplete="current-password"></label>
+    <label class="check" id="agreeBox" hidden><input type="checkbox" id="aAgree"> <span><a href="terms.html" target="_blank" rel="noopener">利用規約・プライバシーポリシー</a>に同意する</span></label>
+    <p id="authErr" class="err"></p>
+    <div class="row">
+      <button type="submit" class="btn primary" id="authSubmit">ログイン</button>
+      <button type="button" class="btn" id="authToggle">新規登録に切り替え</button>
+      <button type="button" class="btn ghost" id="authReset">パスワードを再設定</button>
+      <button type="button" class="btn ghost" data-close>閉じる</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlgProfile">
+  <form method="dialog" id="profileForm">
+    <h2>マイプロフィール</h2>
+    <label>プレイヤー名<input id="pName" maxlength="30"></label>
+    <label>ゲーム内UID<input id="pUid" maxlength="30"></label>
+    <label>サーバー<select id="pServer"></select></label>
+    <label>推しキャラ<input id="pChar" maxlength="30"></label>
+    <label>自己紹介一言<input id="pBio" maxlength="80"></label>
+    <div class="row">
+      <button type="submit" class="btn primary">プロフィールを保存</button>
+      <button type="button" class="btn ghost" data-close>閉じる</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlgPost" class="wide">
+  <form method="dialog" id="postForm">
+    <h2 id="postTitleH">募集を投稿</h2>
+    <div class="seg">
+      <label><input type="radio" name="kind" value="friend" checked><span>フレンド募集</span></label>
+      <label><input type="radio" name="kind" value="guild"><span>ギルド募集</span></label>
+    </div>
+    <label>タイトル<input id="tTitle" required maxlength="60" placeholder="まったり探索・ドライブできるフレンド募集！"></label>
+    <label>投稿者名 / ギルド名<input id="tName" required maxlength="30"></label>
+    <label>ゲーム内UID<input id="tUid" required maxlength="30"></label>
+    <label>サーバー<select id="tServer"></select></label>
+    <fieldset id="guildFields" hidden>
+      <legend>ギルド募集の条件</legend>
+      <div class="grid2">
+        <label>現在の人数<input type="number" id="tMembers" min="0" max="999"></label>
+        <label>定員<input type="number" id="tCapacity" min="1" max="999"></label>
+      </div>
+      <label>加入条件<select id="tJoin"></select></label>
+      <label>VC・活動方針<select id="tPolicy"></select></label>
+    </fieldset>
+    <fieldset><legend>プレイスタイルタグ（複数選択可）</legend><div class="chips" id="tTags"></div></fieldset>
+    <label>主な活動時間帯<select id="tTime"></select></label>
+    <label>連絡先ID（Discord / X など・任意）<input id="tContact" maxlength="60"></label>
+    <label>募集詳細メッセージ<textarea id="tBody" rows="5" required maxlength="800"></textarea></label>
+    <p id="postErr" class="err"></p>
+    <div class="row">
+      <button type="submit" class="btn primary" id="postSubmit">投稿する</button>
+      <button type="button" class="btn ghost" data-close>閉じる</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlgDone">
+  <h2>投稿しました</h2>
+  <p>Xで募集をポストして、仲間に見つけてもらいましょう。</p>
+  <p class="support-note">このサイトが役に立ったら、サーバー維持費の支援（OFUSE）をいただけると励みになります！ <a href="https://ofuse.me/everness" target="_blank" rel="noopener noreferrer">OFUSEで応援する</a></p>
+  <div class="row"><button class="btn primary" id="doneShare">Xで募集をポスト</button><button class="btn ghost" data-close>閉じる</button></div>
+</dialog>
+
+<dialog id="dlgDetail" class="wide">
+  <div id="detHead"></div>
+  <form id="cForm" method="dialog" hidden>
+    <label>質問・挨拶コメント<textarea id="cText" rows="3" maxlength="300" required></textarea></label>
+    <div class="row"><button type="submit" class="btn primary">コメントを投稿</button></div>
+  </form>
+  <p id="cLogin" class="muted" hidden>コメントやリアクションにはログインが必要です。</p>
+  <div class="row" style="margin-top:12px"><button class="btn ghost" data-close>閉じる</button></div>
+</dialog>
+
+<dialog id="dlgUser" class="wide">
+  <div id="userBody"></div>
+  <div class="row" style="margin-top:12px"><button class="btn ghost" data-close>閉じる</button></div>
+</dialog>
+
+<dialog id="dlgSettings" class="wide">
+  <h2>設定</h2>
+  <h3>ブロックリスト管理</h3>
+  <div id="blockList" class="plain-list"></div>
+  <form id="delForm" class="danger-zone" method="dialog">
+    <h3>アカウント削除（退会）</h3>
+    <p class="muted">自分の投稿・プロフィール・保存リストを削除し、アカウントを完全に削除します。元に戻せません。</p>
+    <label>現在のパスワード<input type="password" id="dPass" required autocomplete="current-password"></label>
+    <label class="check"><input type="checkbox" id="dAgree"> 削除すると元に戻せないことを理解しました</label>
+    <p id="delErr" class="err"></p>
+    <button type="submit" class="btn danger">アカウントを削除する</button>
+  </form>
+  <div class="row" style="margin-top:12px"><button class="btn ghost" data-close>閉じる</button></div>
+</dialog>
+
+<dialog id="dlgReport">
+  <form method="dialog" id="reportForm">
+    <h2>この募集を通報</h2>
+    <label>理由<select id="rReason"></select></label>
+    <label>補足（任意）<textarea id="rNote" rows="3" maxlength="300"></textarea></label>
+    <div class="row">
+      <button type="submit" class="btn primary">通報する</button>
+      <button type="button" class="btn ghost" data-close>キャンセル</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlgBell">
+  <h2>通知</h2>
+  <div id="bellList" class="plain-list"></div>
+  <div class="row"><button class="btn" id="bellRead">すべて既読にする</button><button class="btn ghost" data-close>閉じる</button></div>
+</dialog>
+
+<dialog id="dlgAdmin">
+  <h2>通報管理</h2>
+  <div id="adminList" class="plain-list"></div>
+  <div class="row"><button class="btn ghost" data-close>閉じる</button></div>
+</dialog>
+
+<div id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

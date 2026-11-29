@@ -1,0 +1,382 @@
+import { auth, db, ADMIN_UIDS, NG_WORDS, TAGS, TIMES, SERVERS, REPORT_REASONS, PAGE_SIZE, FETCH_LIMIT, POST_COOLDOWN_MS, JOIN_TYPES, POLICIES, BUMP_INTERVAL_MS, STALE_DAYS } from "./firebase-config.js";
+import { onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, reauthenticateWithCredential, EmailAuthProvider, deleteUser }
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { collection, addDoc, updateDoc, deleteDoc, doc, getDoc, getDocs, setDoc, query, where, orderBy, limit, onSnapshot, serverTimestamp, arrayUnion, arrayRemove }
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+const $ = s => document.querySelector(s);
+const KIND = { friend: "フレンド募集", guild: "ギルド募集" };
+const REACT = { apply: "申請しました！", interest: "興味あり！" };
+const TYPES = ["all", "friend", "guild", "follow", "bookmark", "mine"];
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const opts = (arr, first) => (first ? `<option value="">${first}</option>` : "") + arr.map(v => `<option>${v}</option>`).join("");
+const ms = ts => ts?.toMillis?.() ?? Date.now();
+const fmt = ts => { const d = ts?.toDate?.(); return d ? d.toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "送信中"; };
+const hasNg = text => { const t = text.toLowerCase().replace(/\s/g, ""); return NG_WORDS.find(w => t.includes(w.toLowerCase().replace(/\s/g, ""))); };
+const isAdmin = () => !!user && ADMIN_UIDS.includes(user.uid);
+const siteUrl = () => location.origin + location.pathname;
+
+let user = null, profile = {}, posts = [], notes = [], reports = [], lists = { following: [], blocked: [], bookmarks: [] };
+let type = "all", page = 1, signup = false, loaded = false, editingId = null, reportingId = null, lastPost = null, detail = null;
+let q = "", fTime = "", fServer = "", fSort = "new", fOpen = true;
+let unsubNotes, unsubReports, unsubLists, unsubC, unsubR;
+const fTags = new Set(), tTags = new Set();
+
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toast.id); toast.id = setTimeout(() => t.classList.remove("show"), 2400);
+}
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); }
+  catch { const t = Object.assign(document.createElement("textarea"), { value: text }); document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); }
+}
+function chips(box, set, onChange) {
+  box.innerHTML = TAGS.map(t => `<span class="chip" role="button" tabindex="0" data-t="${t}">${t}</span>`).join("");
+  const toggle = el => { const t = el.dataset.t; set.has(t) ? set.delete(t) : set.add(t); el.classList.toggle("on", set.has(t)); onChange?.(); };
+  box.addEventListener("click", e => e.target.dataset.t && toggle(e.target));
+  box.addEventListener("keydown", e => { if ((e.key === "Enter" || e.key === " ") && e.target.dataset.t) { e.preventDefault(); toggle(e.target); } });
+}
+const syncChips = (box, set) => box.querySelectorAll(".chip").forEach(c => c.classList.toggle("on", set.has(c.dataset.t)));
+function notify(to, text) {
+  if (!user || to === user.uid) return;
+  addDoc(collection(db, "notifications"), { to, from: user.uid, read: false, createdAt: serverTimestamp(), text }).catch(() => {});
+}
+const myName = () => profile.name || "ユーザー";
+
+// ---------- 初期UI ----------
+$("#fTime").innerHTML = opts(TIMES, "活動時間帯: すべて");
+$("#fServer").innerHTML = opts(SERVERS, "サーバー: すべて");
+$("#tTime").innerHTML = opts(TIMES); $("#tServer").innerHTML = opts(SERVERS); $("#pServer").innerHTML = opts(SERVERS, "未設定");
+$("#tJoin").innerHTML = opts(JOIN_TYPES); $("#tPolicy").innerHTML = opts(POLICIES); $("#rReason").innerHTML = opts(REPORT_REASONS);
+chips($("#fTags"), fTags, changed); chips($("#tTags"), tTags);
+document.querySelectorAll("[data-close]").forEach(b => b.onclick = () => b.closest("dialog").close());
+document.querySelectorAll("[name=kind]").forEach(r => r.onchange = () => { $("#guildFields").hidden = document.querySelector("[name=kind]:checked").value !== "guild"; });
+
+// ---------- URLパラメータ ----------
+function readURL() {
+  const p = new URLSearchParams(location.search);
+  type = TYPES.includes(p.get("type")) ? p.get("type") : "all";
+  fTags.clear(); (p.get("tag") || "").split(",").filter(Boolean).forEach(t => TAGS.includes("#" + t) && fTags.add("#" + t));
+  fServer = SERVERS.includes(p.get("server")) ? p.get("server") : ""; fTime = TIMES.includes(p.get("time")) ? p.get("time") : "";
+  q = p.get("q") || ""; fSort = ["new", "old", "upd"].includes(p.get("sort")) ? p.get("sort") : "new"; fOpen = p.get("open") !== "0";
+}
+function writeURL() {
+  const p = new URLSearchParams();
+  if (type !== "all") p.set("type", type);
+  if (fTags.size) p.set("tag", [...fTags].map(t => t.slice(1)).join(","));
+  if (fServer) p.set("server", fServer); if (fTime) p.set("time", fTime); if (q) p.set("q", q);
+  if (fSort !== "new") p.set("sort", fSort); if (!fOpen) p.set("open", "0");
+  history.replaceState(null, "", p.toString() ? "?" + p : location.pathname);
+}
+function applyUI() {
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.type === type));
+  $("#q").value = q; $("#fTime").value = fTime; $("#fServer").value = fServer; $("#fSort").value = fSort; $("#fOpen").checked = fOpen;
+  syncChips($("#fTags"), fTags);
+}
+function changed() { page = 1; q = $("#q").value.trim(); fTime = $("#fTime").value; fServer = $("#fServer").value; fSort = $("#fSort").value; fOpen = $("#fOpen").checked; writeURL(); render(); }
+function resetAll() { type = "all"; q = fTime = fServer = ""; fSort = "new"; fOpen = true; fTags.clear(); page = 1; applyUI(); writeURL(); render(); }
+["#q", "#fTime", "#fServer", "#fSort", "#fOpen"].forEach(s => $(s).oninput = changed);
+$("#tabs").onclick = e => { if (e.target.dataset.type) { type = e.target.dataset.type; page = 1; applyUI(); writeURL(); render(); } };
+$("#home").onclick = e => { e.preventDefault(); document.querySelectorAll("dialog[open]").forEach(d => d.close()); resetAll(); scrollTo({ top: 0, behavior: "smooth" }); };
+readURL(); applyUI();
+
+// ---------- 認証 ----------
+function setSignup(v) {
+  signup = v; $("#authTitle").textContent = v ? "新規登録" : "ログイン"; $("#authSubmit").textContent = v ? "登録する" : "ログイン";
+  $("#authToggle").textContent = v ? "ログインに切り替え" : "新規登録に切り替え"; $("#agreeBox").hidden = !v; $("#authReset").hidden = v;
+  $("#aPass").autocomplete = v ? "new-password" : "current-password";
+}
+$("#btnLogin").onclick = () => { $("#authErr").textContent = ""; setSignup(false); $("#dlgAuth").showModal(); };
+$("#authToggle").onclick = () => setSignup(!signup);
+$("#btnLogout").onclick = () => signOut(auth).then(() => toast("ログアウトしました"));
+const AUTH_ERR = {
+  "auth/invalid-credential": "メールアドレスまたはパスワードが違います", "auth/wrong-password": "パスワードが違います", "auth/email-already-in-use": "このメールアドレスは登録済みです",
+  "auth/weak-password": "パスワードは6文字以上にしてください", "auth/invalid-email": "メールアドレスの形式が正しくありません",
+  "auth/too-many-requests": "試行回数が多すぎます。しばらく待ってから再度お試しください", "auth/operation-not-allowed": "Firebaseコンソールでメール/パスワード認証を有効にしてください"
+};
+$("#authForm").onsubmit = async e => {
+  e.preventDefault();
+  if (signup && !$("#aAgree").checked) { $("#authErr").textContent = "利用規約への同意が必要です"; return; }
+  try {
+    await (signup ? createUserWithEmailAndPassword : signInWithEmailAndPassword)(auth, $("#aEmail").value.trim(), $("#aPass").value);
+    $("#dlgAuth").close(); $("#authForm").reset(); toast(signup ? "登録しました" : "ログインしました");
+  } catch (err) { $("#authErr").textContent = AUTH_ERR[err.code] || `エラー: ${err.code}`; }
+};
+$("#authReset").onclick = async () => {
+  const email = $("#aEmail").value.trim();
+  if (!email) { $("#authErr").textContent = "再設定するメールアドレスを入力してください"; return; }
+  try { await sendPasswordResetEmail(auth, email); $("#authErr").textContent = ""; toast("再設定メールを送信しました"); }
+  catch (err) { $("#authErr").textContent = AUTH_ERR[err.code] || `エラー: ${err.code}`; }
+};
+onAuthStateChanged(auth, async u => {
+  user = u; profile = {}; notes = []; reports = []; lists = { following: [], blocked: [], bookmarks: [] };
+  unsubNotes?.(); unsubReports?.(); unsubLists?.(); unsubNotes = unsubReports = unsubLists = null;
+  if (u) {
+    try { const s = await getDoc(doc(db, "users", u.uid)); profile = s.exists() ? s.data() : {}; } catch {}
+    unsubLists = onSnapshot(doc(db, "lists", u.uid), s => { const d = s.data() || {}; lists = { following: d.following || [], blocked: d.blocked || [], bookmarks: d.bookmarks || [] }; render(); }, () => {});
+    unsubNotes = onSnapshot(query(collection(db, "notifications"), where("to", "==", u.uid), limit(30)),
+      s => { notes = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => ms(b.createdAt) - ms(a.createdAt)); drawBell(); }, () => {});
+    if (isAdmin()) unsubReports = onSnapshot(query(collection(db, "reports"), orderBy("createdAt", "desc"), limit(50)), s => { reports = s.docs.map(d => ({ id: d.id, ...d.data() })); drawAdmin(); }, () => {});
+  }
+  ["#btnLogout", "#btnNew", "#btnProfile", "#btnBell", "#btnSettings", "#tabMine", "#tabFollow", "#tabBm"].forEach(s => $(s).hidden = !u);
+  $("#btnLogin").hidden = !!u; $("#btnAdmin").hidden = !isAdmin();
+  if (!u && ["mine", "follow", "bookmark"].includes(type)) { type = "all"; applyUI(); writeURL(); }
+  $("#userLabel").textContent = u ? (profile.name || u.email) : "";
+  drawBell(); render();
+});
+
+// ---------- プロフィール・フォロー・ブロック・ブックマーク ----------
+$("#btnProfile").onclick = () => {
+  $("#pName").value = profile.name || ""; $("#pUid").value = profile.uid || ""; $("#pServer").value = profile.server || "";
+  $("#pChar").value = profile.char || ""; $("#pBio").value = profile.bio || ""; $("#dlgProfile").showModal();
+};
+$("#profileForm").onsubmit = async e => {
+  e.preventDefault();
+  const p = { name: $("#pName").value.trim(), uid: $("#pUid").value.trim(), server: $("#pServer").value, char: $("#pChar").value.trim(), bio: $("#pBio").value.trim() };
+  if (hasNg(Object.values(p).join(" "))) { toast("使用できない表現が含まれています"); return; }
+  try { await setDoc(doc(db, "users", user.uid), { ...p, updatedAt: serverTimestamp() }); profile = p; $("#userLabel").textContent = p.name || user.email; $("#dlgProfile").close(); toast("プロフィールを保存しました"); }
+  catch { toast("保存に失敗しました"); }
+};
+async function toggleList(key, val, labels) {
+  if (!user) { toast("ログインが必要です"); return; }
+  const on = lists[key].includes(val);
+  lists[key] = on ? lists[key].filter(x => x !== val) : [...lists[key], val];
+  try { await setDoc(doc(db, "lists", user.uid), { [key]: on ? arrayRemove(val) : arrayUnion(val) }, { merge: true }); toast(labels[on ? 1 : 0]); }
+  catch { lists[key] = on ? [...lists[key], val] : lists[key].filter(x => x !== val); toast("更新できませんでした"); }
+  render();
+}
+const toggleFollow = uid => toggleList("following", uid, ["フォローしました", "フォローを解除しました"]);
+const toggleBlock = uid => toggleList("blocked", uid, ["ブロックしました（この人の募集とコメントを非表示にします）", "ブロックを解除しました"]);
+const toggleBm = id => toggleList("bookmarks", id, ["ブックマークしました", "ブックマークを外しました"]);
+
+// ---------- 投稿・編集 ----------
+function openPost(p) {
+  editingId = p?.id || null;
+  $("#postTitleH").textContent = p ? "募集を編集" : "募集を投稿"; $("#postSubmit").textContent = p ? "変更を保存" : "投稿する"; $("#postErr").textContent = "";
+  document.querySelector(`[name=kind][value=${p?.kind || "friend"}]`).checked = true; $("#guildFields").hidden = (p?.kind || "friend") !== "guild";
+  $("#tTitle").value = p?.title || ""; $("#tName").value = p?.name ?? (profile.name || ""); $("#tUid").value = p?.gameUid ?? (profile.uid || "");
+  $("#tServer").value = p?.server || profile.server || SERVERS[0]; $("#tTime").value = p?.time || TIMES[0]; $("#tContact").value = p?.contact || ""; $("#tBody").value = p?.body || "";
+  $("#tMembers").value = p?.members ?? ""; $("#tCapacity").value = p?.capacity ?? ""; $("#tJoin").value = p?.joinType || JOIN_TYPES[0]; $("#tPolicy").value = p?.policy || POLICIES[0];
+  tTags.clear(); (p?.tags || []).forEach(t => tTags.add(t)); syncChips($("#tTags"), tTags); $("#dlgPost").showModal();
+}
+$("#btnNew").onclick = () => {
+  const wait = POST_COOLDOWN_MS - (Date.now() - Number(localStorage.getItem("nte_last_post") || 0));
+  if (wait > 0) { toast(`連続投稿は制限しています。あと${Math.ceil(wait / 1000)}秒お待ちください`); return; }
+  openPost(null);
+};
+$("#postForm").onsubmit = async e => {
+  e.preventDefault();
+  const kind = document.querySelector("[name=kind]:checked").value, g = kind === "guild";
+  const data = {
+    kind, title: $("#tTitle").value.trim(), name: $("#tName").value.trim(), gameUid: $("#tUid").value.trim(), server: $("#tServer").value,
+    tags: [...tTags], time: $("#tTime").value, contact: $("#tContact").value.trim(), body: $("#tBody").value.trim(),
+    members: g ? Number($("#tMembers").value || 0) : null, capacity: g ? Number($("#tCapacity").value || 0) : null,
+    joinType: g ? $("#tJoin").value : null, policy: g ? $("#tPolicy").value : null
+  };
+  if (hasNg([data.title, data.name, data.contact, data.body].join(" "))) { $("#postErr").textContent = "投稿内容に使用できない表現が含まれています。内容を修正してください。"; return; }
+  if (g && (data.capacity < 1 || data.members > data.capacity)) { $("#postErr").textContent = "定員は1以上にし、現在の人数は定員以下にしてください。"; return; }
+  try {
+    if (editingId) { await updateDoc(doc(db, "posts", editingId), { ...data, updatedAt: serverTimestamp() }); $("#dlgPost").close(); toast("募集を更新しました"); }
+    else {
+      await addDoc(collection(db, "posts"), { ...data, status: "open", ownerId: user.uid, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+      localStorage.setItem("nte_last_post", String(Date.now())); lastPost = data; $("#dlgPost").close(); $("#dlgDone").showModal();
+    }
+  } catch { $("#postErr").textContent = "保存に失敗しました。ログイン状態を確認してください。"; }
+};
+function shareURL(p) {
+  const text = `【NTE ${KIND[p.kind]}】${p.title}\nUID: ${p.gameUid}\n${(p.tags || []).join(" ")}`;
+  return "https://twitter.com/intent/tweet?text=" + encodeURIComponent(text) + "&url=" + encodeURIComponent(siteUrl());
+}
+$("#doneShare").onclick = () => lastPost && window.open(shareURL(lastPost), "_blank", "noopener");
+
+// ---------- 一覧 ----------
+onSnapshot(query(collection(db, "posts"), orderBy("createdAt", "desc"), limit(FETCH_LIMIT)),
+  s => { posts = s.docs.map(d => ({ id: d.id, ...d.data() })); loaded = true; render(); },
+  () => { loaded = true; posts = []; $("#list").innerHTML = `<p class="empty">募集を読み込めませんでした。Firestoreのルールを確認してください。</p>`; });
+
+const visible = () => posts.filter(p => !lists.blocked.includes(p.ownerId));
+function drawStats() {
+  const open = visible().filter(p => p.status !== "closed"), cnt = {};
+  open.forEach(p => (p.tags || []).forEach(t => cnt[t] = (cnt[t] || 0) + 1));
+  const top = Object.entries(cnt).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  $("#stats").innerHTML = `<span>募集中 <b>${open.length}</b>件</span><span>フレンド <b>${open.filter(p => p.kind === "friend").length}</b></span><span class="g">ギルド <b>${open.filter(p => p.kind === "guild").length}</b></span>
+    <span>人気タグ: ${top.length ? top.map(([t, n]) => `${esc(t)}(${n})`).join("　") : "まだありません"}</span>`;
+}
+function render() {
+  drawStats(); $("#tabBm").textContent = `ブックマーク (${lists.bookmarks.length})`;
+  if (!loaded) { $("#list").innerHTML = '<div class="skel"></div>'.repeat(6); $("#count").textContent = "読み込み中…"; $("#pager").innerHTML = ""; return; }
+  const kw = q.toLowerCase(), me = user?.uid;
+  const rows = visible().filter(p =>
+    (type === "all" || (type === "mine" ? p.ownerId === me : type === "follow" ? lists.following.includes(p.ownerId) : type === "bookmark" ? lists.bookmarks.includes(p.id) : p.kind === type)) &&
+    (!fOpen || p.status !== "closed") && (!fTime || p.time === fTime) && (!fServer || p.server === fServer) &&
+    [...fTags].every(t => (p.tags || []).includes(t)) && (!kw || [p.title, p.body, p.gameUid, p.name].some(v => (v || "").toLowerCase().includes(kw))));
+  rows.sort((a, b) => fSort === "old" ? ms(a.createdAt) - ms(b.createdAt) : fSort === "upd" ? ms(b.updatedAt) - ms(a.updatedAt) : ms(b.createdAt) - ms(a.createdAt));
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE)); page = Math.min(page, pages);
+  $("#count").textContent = `${rows.length}件の募集`;
+  $("#list").innerHTML = rows.length ? rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map(card).join("") : emptyHTML();
+  $("#pager").innerHTML = pages > 1 ? `<button class="btn" data-pg="${page - 1}" ${page <= 1 ? "disabled" : ""}>前へ</button><span class="muted">${page} / ${pages}</span><button class="btn" data-pg="${page + 1}" ${page >= pages ? "disabled" : ""}>次へ</button>` : "";
+}
+function emptyHTML() {
+  const msg = type === "follow" ? "フォロー中のプレイヤーの募集はまだありません。" : type === "bookmark" ? "ブックマークした募集はまだありません。" : "条件に合う募集が見つかりませんでした。";
+  return `<div class="empty"><svg class="ill" viewBox="0 0 120 90" aria-hidden="true"><circle cx="60" cy="45" r="34" fill="none" stroke="#35e6ff" stroke-opacity=".5" stroke-width="2"/><circle cx="60" cy="45" r="20" fill="none" stroke="#35e6ff" stroke-opacity=".35" stroke-width="2"/><path d="M60 45 L88 28" stroke="#ff3d8b" stroke-width="2"/><circle cx="60" cy="45" r="3" fill="#35e6ff"/><path d="M96 70l8 8m0-8l-8 8" stroke="#8a92ad" stroke-width="2"/></svg>
+    <p>${msg}</p><p class="muted">キーワードを短くする、タグを減らす、「募集中のみ」を外すと見つかりやすくなります。</p>
+    <button class="btn primary" data-reset>検索条件をすべてリセット</button></div>`;
+}
+const bumpLeft = p => Math.max(0, BUMP_INTERVAL_MS - (Date.now() - (p.bumpedAt?.toMillis?.() ?? 0)));
+const leftTxt = l => `${Math.floor(l / 3600000)}時間${Math.ceil((l % 3600000) / 60000)}分`;
+const bumpLabel = p => { const l = bumpLeft(p); return l > 0 ? `再浮上まで ${leftTxt(l)}` : "更新（再浮上）"; };
+setInterval(() => document.querySelectorAll("[data-bump]").forEach(b => { const p = posts.find(x => x.id === b.dataset.bump); if (p) b.textContent = bumpLabel(p); }), 30000);
+
+function card(p) {
+  const mine = user && p.ownerId === user.uid, closed = p.status === "closed", g = p.kind === "guild";
+  const stale = Date.now() - ms(p.updatedAt || p.createdAt) > STALE_DAYS * 86400000;
+  const bm = lists.bookmarks.includes(p.id);
+  const acts = `<button class="btn" data-detail="${p.id}">詳細・コメント</button>` + (user ? `<button class="btn ${bm ? "on" : ""}" data-bm="${p.id}">${bm ? "★ 保存済み" : "☆ 気になる"}</button>` : "") + `<button class="btn" data-share="${p.id}">Xでポスト</button>` +
+    (mine ? `<button class="btn" data-edit="${p.id}">編集</button><button class="btn" data-bump="${p.id}">${bumpLabel(p)}</button><button class="btn" data-toggle="${p.id}">${closed ? "募集を再開" : "募集を締め切る"}</button><button class="btn danger" data-del="${p.id}">削除</button>`
+      : (user ? `<button class="btn" data-report="${p.id}">通報</button>` : "") + (isAdmin() ? `<button class="btn danger" data-del="${p.id}">削除(管理者)</button>` : ""));
+  return `<article class="card ${esc(p.kind)} ${closed ? "closed" : ""}">
+    <span class="badge">${KIND[p.kind] || ""}</span>${closed ? '<span class="status">募集終了</span>' : ""}${stale && !closed ? '<span class="warn-badge">更新から2週間経過</span>' : ""}
+    <h3>${esc(p.title)}</h3>
+    <div class="meta"><button class="name-btn" data-user="${esc(p.ownerId)}">${esc(p.name)}</button><span>サーバー: ${esc(p.server)}</span><span>時間帯: ${esc(p.time)}</span></div>
+    ${g ? `<div class="meta"><span>人数: ${esc(p.members)}/${esc(p.capacity)}人</span><span>加入: ${esc(p.joinType)}</span><span>方針: ${esc(p.policy)}</span></div>` : ""}
+    <div class="uid"><span>UID ${esc(p.gameUid)}</span><button class="btn" data-copy="${esc(p.gameUid)}">UIDをコピー</button></div>
+    <div class="chips">${(p.tags || []).map(t => `<span class="chip static">${esc(t)}</span>`).join("")}</div>
+    <p class="body">${esc(p.body)}</p>
+    <div class="foot"><span>${p.contact ? "連絡先: " + esc(p.contact) : ""}</span><span>${fmt(p.updatedAt || p.createdAt)}</span></div>
+    <div class="card-actions">${acts}</div>
+  </article>`;
+}
+$("#pager").onclick = e => { const n = Number(e.target.dataset.pg); if (n) { page = n; render(); scrollTo({ top: 0, behavior: "smooth" }); } };
+$("#list").onclick = async e => {
+  const d = e.target.dataset, find = id => posts.find(p => p.id === id);
+  if (d.reset !== undefined) resetAll();
+  if (d.copy) { await copy(d.copy); toast("UIDをコピーしました！"); }
+  if (d.detail) openDetail(d.detail);
+  if (d.user) openUser(d.user);
+  if (d.bm) toggleBm(d.bm);
+  if (d.share) window.open(shareURL(find(d.share)), "_blank", "noopener");
+  if (d.edit) openPost(find(d.edit));
+  if (d.bump) {
+    const p = find(d.bump), l = bumpLeft(p);
+    if (l > 0) { toast(`再浮上はあと${leftTxt(l)}後に実行できます`); return; }
+    try { await updateDoc(doc(db, "posts", p.id), { updatedAt: serverTimestamp(), bumpedAt: serverTimestamp() }); toast("募集を再浮上しました"); } catch { toast("更新できませんでした"); }
+  }
+  if (d.toggle) {
+    const p = find(d.toggle), next = p.status === "closed" ? "open" : "closed";
+    try { await updateDoc(doc(db, "posts", p.id), { status: next, updatedAt: serverTimestamp() }); toast(next === "closed" ? "募集を締め切りました" : "募集を再開しました"); } catch { toast("更新できませんでした"); }
+  }
+  if (d.del && confirm("この募集を削除しますか？ 元に戻せません。")) { try { await deleteDoc(doc(db, "posts", d.del)); toast("募集を削除しました"); } catch { toast("削除できませんでした"); } }
+  if (d.report) { reportingId = d.report; $("#rNote").value = ""; $("#dlgReport").showModal(); }
+};
+
+// ---------- 詳細・リアクション・コメント ----------
+function openDetail(id) {
+  detail = { id, comments: [], reacts: [] }; unsubC?.(); unsubR?.();
+  unsubC = onSnapshot(query(collection(db, "posts", id, "comments"), orderBy("createdAt", "asc"), limit(100)), s => { detail.comments = s.docs.map(d => ({ id: d.id, ...d.data() })); drawDetail(); }, () => {});
+  unsubR = onSnapshot(collection(db, "posts", id, "reactions"), s => { detail.reacts = s.docs.map(d => d.data()); drawDetail(); }, () => {});
+  $("#cForm").hidden = !user; $("#cLogin").hidden = !!user; $("#cText").value = ""; drawDetail(); $("#dlgDetail").showModal();
+}
+$("#dlgDetail").addEventListener("close", () => { unsubC?.(); unsubR?.(); detail = null; });
+function drawDetail() {
+  if (!detail) return; const p = posts.find(x => x.id === detail.id);
+  if (!p) { $("#detHead").innerHTML = '<p class="muted">この募集は削除されました。</p>'; return; }
+  const mine = detail.reacts.find(r => r.uid === user?.uid)?.type, cm = detail.comments.filter(c => !lists.blocked.includes(c.uid));
+  $("#detHead").innerHTML = `<h2>${esc(p.title)}</h2><p class="body">${esc(p.body)}</p>
+    <div class="react">${Object.entries(REACT).map(([k, v]) => `<button class="btn ${mine === k ? "on" : ""}" data-react="${k}">${v} ${detail.reacts.filter(r => r.type === k).length}</button>`).join("")}</div>
+    <h3>コメント (${cm.length})</h3><div class="plain-list">${cm.length ? cm.map(c => `<div class="cm"><div class="muted"><span>${esc(c.name)} ・ ${fmt(c.createdAt)}</span>${user && (c.uid === user.uid || p.ownerId === user.uid || isAdmin()) ? `<button data-cdel="${c.id}">削除</button>` : ""}</div>${esc(c.text)}</div>`).join("") : '<p class="muted">まだコメントはありません。</p>'}</div>`;
+}
+$("#detHead").onclick = async e => {
+  const d = e.target.dataset; if (!detail) return; const p = posts.find(x => x.id === detail.id);
+  if (d.react) {
+    if (!user) { toast("ログインが必要です"); return; }
+    const ref = doc(db, "posts", detail.id, "reactions", user.uid), cur = detail.reacts.find(r => r.uid === user.uid)?.type;
+    try {
+      if (cur === d.react) await deleteDoc(ref);
+      else { await setDoc(ref, { uid: user.uid, type: d.react, createdAt: serverTimestamp() }); notify(p.ownerId, `「${p.title}」に「${REACT[d.react]}」のリアクションが届きました（${myName()}さん）`); }
+    } catch { toast("操作できませんでした"); }
+  }
+  if (d.cdel) { try { await deleteDoc(doc(db, "posts", detail.id, "comments", d.cdel)); } catch { toast("削除できませんでした"); } }
+};
+$("#cForm").onsubmit = async e => {
+  e.preventDefault(); const text = $("#cText").value.trim(), p = posts.find(x => x.id === detail?.id); if (!p || !text) return;
+  if (hasNg(text)) { toast("使用できない表現が含まれています"); return; }
+  try { await addDoc(collection(db, "posts", p.id, "comments"), { uid: user.uid, name: myName(), text, createdAt: serverTimestamp() }); $("#cText").value = ""; notify(p.ownerId, `「${p.title}」に${myName()}さんからコメントが届きました`); }
+  catch { toast("コメントできませんでした"); }
+};
+
+// ---------- 公開プロフィール ----------
+async function openUser(uid) {
+  $("#userBody").innerHTML = '<p class="muted">読み込み中…</p>'; $("#dlgUser").showModal();
+  try {
+    const [u, ps] = await Promise.all([getDoc(doc(db, "users", uid)), getDocs(query(collection(db, "posts"), where("ownerId", "==", uid), limit(30)))]);
+    const pf = u.exists() ? u.data() : {}, hist = ps.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => ms(b.createdAt) - ms(a.createdAt)), self = user?.uid === uid;
+    $("#userBody").innerHTML = `<h2>${esc(pf.name || "名前未設定")}</h2>
+      <div class="meta"><span>サーバー: ${esc(pf.server || "未設定")}</span><span>推しキャラ: ${esc(pf.char || "未設定")}</span></div>
+      <p>${esc(pf.bio || "自己紹介はまだありません。")}</p>
+      ${pf.uid ? `<div class="uid"><span>UID ${esc(pf.uid)}</span><button class="btn" data-ucopy="${esc(pf.uid)}">UIDをコピー</button></div>` : ""}
+      ${user && !self ? `<div class="row" style="margin:10px 0"><button class="btn" data-ufollow="${esc(uid)}">${lists.following.includes(uid) ? "フォロー解除" : "フォローする"}</button><button class="btn danger" data-ublock="${esc(uid)}">${lists.blocked.includes(uid) ? "ブロック解除" : "ブロックする"}</button></div>` : ""}
+      <h3>過去の募集 (${hist.length})</h3><div class="plain-list">${hist.length ? hist.map(p => `<div class="item"><b>${esc(p.title)}</b><br><span class="muted">${KIND[p.kind] || ""} ・ ${fmt(p.createdAt)}${p.status === "closed" ? " ・ 募集終了" : ""}</span></div>`).join("") : '<p class="muted">募集履歴はありません。</p>'}</div>`;
+  } catch { $("#userBody").innerHTML = '<p class="muted">プロフィールを読み込めませんでした。</p>'; }
+}
+$("#userBody").onclick = async e => {
+  const d = e.target.dataset;
+  if (d.ucopy) { await copy(d.ucopy); toast("UIDをコピーしました！"); }
+  if (d.ufollow) { await toggleFollow(d.ufollow); e.target.textContent = lists.following.includes(d.ufollow) ? "フォロー解除" : "フォローする"; }
+  if (d.ublock) { await toggleBlock(d.ublock); e.target.textContent = lists.blocked.includes(d.ublock) ? "ブロック解除" : "ブロックする"; }
+};
+
+// ---------- 設定（ブロック管理・退会） ----------
+$("#btnSettings").onclick = async () => {
+  $("#delErr").textContent = ""; $("#delForm").reset(); $("#dlgSettings").showModal(); drawBlocks();
+};
+async function drawBlocks() {
+  const box = $("#blockList");
+  if (!lists.blocked.length) { box.innerHTML = '<p class="muted">ブロック中のユーザーはいません。</p>'; return; }
+  const names = await Promise.all(lists.blocked.map(async id => { try { return (await getDoc(doc(db, "users", id))).data()?.name || id.slice(0, 8) + "…"; } catch { return id.slice(0, 8) + "…"; } }));
+  box.innerHTML = lists.blocked.map((id, i) => `<div class="item"><b>${esc(names[i])}</b><div class="row"><button class="btn" data-unblock="${esc(id)}">ブロック解除</button></div></div>`).join("");
+}
+$("#blockList").onclick = async e => { if (e.target.dataset.unblock) { await toggleBlock(e.target.dataset.unblock); drawBlocks(); } };
+$("#delForm").onsubmit = async e => {
+  e.preventDefault();
+  if (!$("#dAgree").checked) { $("#delErr").textContent = "確認のチェックボックスにチェックしてください"; return; }
+  try {
+    await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, $("#dPass").value));
+  } catch (err) { $("#delErr").textContent = AUTH_ERR[err.code] || `再認証に失敗しました: ${err.code}`; return; }
+  try {
+    const uid = user.uid, mine = await getDocs(query(collection(db, "posts"), where("ownerId", "==", uid)));
+    for (const p of mine.docs) {
+      for (const sub of ["comments", "reactions"]) { const s = await getDocs(collection(p.ref, sub)); await Promise.all(s.docs.map(d => deleteDoc(d.ref))); }
+      await deleteDoc(p.ref);
+    }
+    await Promise.all([deleteDoc(doc(db, "users", uid)), deleteDoc(doc(db, "lists", uid))]);
+    await deleteUser(user);
+    $("#dlgSettings").close(); toast("アカウントを削除しました");
+  } catch (err) { $("#delErr").textContent = `削除に失敗しました（${err.code || "権限エラー"}）。もう一度ログインしてお試しください。`; }
+};
+
+// ---------- 通報・通知・管理者 ----------
+$("#reportForm").onsubmit = async e => {
+  e.preventDefault(); const p = posts.find(x => x.id === reportingId); if (!p) return;
+  try {
+    await setDoc(doc(db, "reports", `${p.id}_${user.uid}`), { postId: p.id, postTitle: p.title, postOwner: p.ownerId, reporter: user.uid, reason: $("#rReason").value, note: $("#rNote").value.trim(), createdAt: serverTimestamp() });
+    notify(p.ownerId, `あなたの募集「${p.title}」が通報されました。内容を見直してください。`); $("#dlgReport").close(); toast("通報を受け付けました");
+  } catch { toast("通報できませんでした（同じ募集には1回のみ通報できます）"); }
+};
+function drawBell() {
+  const n = notes.filter(x => !x.read).length; $("#bellCount").hidden = !n; $("#bellCount").textContent = n;
+  $("#bellList").innerHTML = notes.length ? notes.map(x => `<div class="item ${x.read ? "" : "unread"}">${esc(x.text)}<br><span class="muted">${fmt(x.createdAt)}</span></div>`).join("") : '<p class="muted">通知はありません。</p>';
+}
+$("#btnBell").onclick = () => $("#dlgBell").showModal();
+$("#bellRead").onclick = async () => { try { await Promise.all(notes.filter(x => !x.read).map(x => updateDoc(doc(db, "notifications", x.id), { read: true }))); } catch { toast("更新できませんでした"); } };
+function drawAdmin() {
+  $("#adminList").innerHTML = reports.length ? reports.map(r => `<div class="item"><b>${esc(r.postTitle)}</b><br>理由: ${esc(r.reason)}${r.note ? " / " + esc(r.note) : ""}<br><span class="muted">${fmt(r.createdAt)}${posts.some(p => p.id === r.postId) ? "" : " ・投稿は削除済み"}</span>
+    <div class="row"><button class="btn danger" data-adel="${esc(r.postId)}">投稿を削除</button><button class="btn" data-adismiss="${esc(r.id)}">通報を解決済みにする</button></div></div>`).join("") : '<p class="muted">通報はありません。</p>';
+}
+$("#btnAdmin").onclick = () => { drawAdmin(); $("#dlgAdmin").showModal(); };
+$("#adminList").onclick = async e => {
+  const d = e.target.dataset;
+  try {
+    if (d.adel && confirm("この投稿を削除しますか？")) { await deleteDoc(doc(db, "posts", d.adel)); toast("投稿を削除しました"); }
+    if (d.adismiss) { await deleteDoc(doc(db, "reports", d.adismiss)); toast("通報を解決済みにしました"); }
+  } catch { toast("操作できませんでした"); }
+};
